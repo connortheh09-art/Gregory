@@ -21,6 +21,7 @@ import os
 import queue
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 KINDS = ('summary', 'coordinates')
@@ -206,8 +207,10 @@ class HttpPostTransport:
     """
 
     def __init__(self, url, secret, *, timeout=4.0, opener=None, header='X-Poster-Secret'):
-        if not url or not str(url).startswith('http://127.0.0.1'):
-            raise ValueError('poster endpoint must be a loopback http://127.0.0.1 URL')
+        parsed = urllib.parse.urlsplit(str(url or ''))
+        if (parsed.scheme != 'http' or parsed.hostname != '127.0.0.1'
+                or parsed.username is not None or parsed.password is not None):
+            raise ValueError('poster endpoint must be http://127.0.0.1 with no userinfo')
         if not secret:
             raise ValueError('poster secret required')
         if not 0 < float(timeout) < 10:

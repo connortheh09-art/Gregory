@@ -7,6 +7,7 @@ from the environment and must arrive as a header; without it, nothing posts.
 
 Reads nothing, writes nothing but the message, never touches core_root.
 """
+import hmac
 import json
 import os
 import sys
@@ -53,7 +54,7 @@ def check_body(body):
     return body
 
 
-def post_message(channel, body, *, token, opener=urllib.request.urlopen, timeout=4.0):
+def post_message(channel, body, *, token, opener=urllib.request.urlopen, timeout=2.5):
     """POST one message. Never sends a reference; mentions are always parsed empty."""
     check_body(body)
     payload = json.dumps({'content': body, 'allowed_mentions': {'parse': []}}).encode('utf8')
@@ -98,19 +99,27 @@ def make_handler(config, limiter, poster=post_message):
         def do_POST(self):
             if self.path != '/post':
                 return self._reply(404, dict(error='not found'))
-            if self.headers.get(SECRET_HEADER, '') != secret:
+            if not hmac.compare_digest(self.headers.get(SECRET_HEADER, ''), secret):
                 return self._reply(403, dict(error='bad secret'))
-            length = int(self.headers.get('Content-Length') or 0)
+            try:
+                length = int(self.headers.get('Content-Length') or 0)
+            except (TypeError, ValueError):
+                return self._reply(400, dict(error='bad length'))
             if length <= 0 or length > 8192:
                 return self._reply(400, dict(error='bad length'))
             try:
                 payload = json.loads(self.rfile.read(length).decode('utf8'))
-            except ValueError:
+            except (ValueError, UnicodeDecodeError):
                 return self._reply(400, dict(error='bad json'))
+            if not isinstance(payload, dict):
+                return self._reply(400, dict(error='body must be an object'))
+            try:
+                body = check_body(payload.get('body'))
+            except Refused as error:
+                return self._reply(error.status, dict(error=error.reason))
             if not limiter.allow():
                 return self._reply(429, dict(error='rate limited'))
             try:
-                body = check_body(payload.get('body'))
                 message_id = poster(channel, body, token=token)
             except Refused as error:
                 return self._reply(error.status, dict(error=error.reason))

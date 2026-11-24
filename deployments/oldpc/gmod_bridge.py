@@ -1802,7 +1802,7 @@ def _run_bridge(a, ap, capture_gate=None):
                     log('post: disabled, poster secret environment variable is empty')
                 else:
                     from gregory_core.text_post import HttpPostTransport,PostDispatcher,PostExecutor
-                    transport=HttpPostTransport(post_endpoint,secret,timeout=min(seconds*0.6,4.0))
+                    transport=HttpPostTransport(post_endpoint,secret,timeout=min(seconds*0.8,4.0))
                     executor=PostExecutor(transport,channel='poster',
                         journal=lambda kind,row:log('post: '+kind+' '+str(row.get('error') or row.get('reason') or row.get('receipt') or '')))
                     supervised.post_executor=executor

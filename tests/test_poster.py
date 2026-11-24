@@ -54,7 +54,7 @@ class PostMessageTest(unittest.TestCase):
         self.assertNotIn('reference', payload)
         self.assertIn('/channels/%s/messages' % CHANNEL, request.full_url)
         self.assertEqual(request.get_header('Authorization'), 'Bot ' + TOKEN)
-        self.assertEqual(timeout, 4.0)
+        self.assertEqual(timeout, 2.5)
 
     def test_empty_body_is_refused(self):
         with self.assertRaises(poster.Refused):
@@ -150,10 +150,74 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(status, 400)
 
 
+class HandlerValidationTest(unittest.TestCase):
+    """Validation order: a bad request must not consume the rate-limit slot."""
+
+    def setUp(self):
+        self.posted = []
+
+        def fake_poster(channel, body, *, token):
+            self.posted.append((channel, body))
+            return 'm-1'
+
+        config = dict(secret=SECRET, channel=CHANNEL, token=TOKEN)
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), poster.make_handler(
+            config, poster.RateLimiter(interval=100.0), poster=fake_poster))
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(2)
+
+    def call(self, payload, raw=None):
+        data = raw if raw is not None else json.dumps(payload).encode('utf8')
+        request = urllib.request.Request(
+            'http://127.0.0.1:%d/post' % self.port, data=data, method='POST',
+            headers={'Content-Type': 'application/json', 'X-Poster-Secret': SECRET})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.loads(response.read().decode('utf8'))
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read().decode('utf8'))
+
+    def test_list_body_is_a_400(self):
+        status, payload = self.call(['not', 'an', 'object'])
+        self.assertEqual(status, 400)
+        self.assertEqual(self.posted, [])
+
+    def test_bad_request_does_not_use_the_rate_slot(self):
+        bad_status, _ = self.call({'body': '   '})
+        self.assertEqual(bad_status, 400)
+        good_status, payload = self.call({'body': 'hello'})
+        self.assertEqual(good_status, 200)
+        self.assertEqual(payload['message_id'], 'm-1')
+
+    def test_non_numeric_content_length_is_a_400(self):
+        import socket
+        raw = (b'POST /post HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Poster-Secret: ' + SECRET.encode()
+               + b'\r\nContent-Length: abc\r\n\r\n')
+        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as sock:
+            sock.sendall(raw)
+            received = sock.recv(4096).decode('utf8', 'replace')
+        self.assertIn('400', received.splitlines()[0])
+        self.assertEqual(self.posted, [])
+
+
 class HttpPostTransportTest(unittest.TestCase):
     def test_non_loopback_url_is_rejected(self):
         with self.assertRaises(ValueError):
             HttpPostTransport('https://discord.com/api/post', SECRET)
+
+    def test_lookalike_and_userinfo_hosts_are_rejected(self):
+        for url in ('http://127.0.0.1.attacker.example/post',
+                    'http://127.0.0.1@attacker.example/post',
+                    'http://127.0.0.10/post',
+                    'https://127.0.0.1/post'):
+            with self.assertRaises(ValueError, msg=url):
+                HttpPostTransport(url, SECRET)
 
     def test_secret_is_required(self):
         with self.assertRaises(ValueError):
