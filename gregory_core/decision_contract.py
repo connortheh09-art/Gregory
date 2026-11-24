@@ -140,6 +140,21 @@ def control_intents(control,players=(),destinations=(),task=False):
     if stoppable(control,task):choices.append(obj(dict(action=enum(['control']),command=enum(['stop']))))
     return choices
 
+POST_KINDS=('summary','coordinates')
+
+def post_intents(available=POST_KINDS):
+    """Post-a-recap branches. Offered only when a send handle and a channel exist."""
+    kinds=[kind for kind in POST_KINDS if kind in (available or ())]
+    if not kinds:return []
+    return [obj(dict(action=enum(['post']),kind=enum(kinds),note=text(80)),['action','kind'])]
+
+def post_hint(available=POST_KINDS):
+    """One line, only when posting is offered. Speech stays behind the send."""
+    kinds=[kind for kind in POST_KINDS if kind in (available or ())]
+    if not kinds:return ''
+    return ('POST TO THE TEXT CHANNEL ('+'|'.join(kinds)+'), only when the owner explicitly asks: '
+            '{"action":"post","kind":"'+kinds[0]+'"}. Say "posting it"; never say it is posted. ')
+
 class TurnChoices:
     """Owns one immutable native offer and its private model-facing labels."""
     hint="Use this turn's D/P targets and T1 task label exactly. "
@@ -162,7 +177,7 @@ class TurnChoices:
         if refusal.get('target'):
             refusal['target']=next((k for k,v in {**self.destinations,**self.players}.items() if v==refusal['target']),'previous_unavailable')
 
-    def schema(self,visible,offered,*,memory_ids=(),internal=False,screen=False,listen=False):
+    def schema(self,visible,offered,*,memory_ids=(),internal=False,screen=False,listen=False,post=None):
         from greg_game_tasks import GameTasks
         task=visible.get('current_task') or {}
         kinds=GameTasks.allowed_kinds(bool(visible.get('navigation_available')),task,bool(visible.get('players')),visible.get('heading') is not None,
@@ -197,6 +212,7 @@ class TurnChoices:
             if kind=='settle' and not self.task_id:continue
             choices.append(obj(props,required))
         if not internal:choices.extend(activity_intents(offered)+control_intents(offered.get('control'),players,shown,bool(self.task_id)))
+        if not internal and post:choices.extend(post_intents(post))
         if screen:choices.append(obj(dict(action=enum(['inspect_screen']))))
         if listen:choices.append(obj(dict(action=enum(['voice_turn']),kind=enum(['listen']))))
         return envelope(choices,memory_ids)
