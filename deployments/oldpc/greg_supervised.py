@@ -436,6 +436,10 @@ class SupervisedLane:
     def recent_dialogue(self):
         with self.lock:return list(self.dialogue)
 
+    def post_rows(self):
+        """Recap rows for a summary post: owner voice turns, oldest first."""
+        with self.lock:return post_rows(list(self.dialogue))
+
     def voice_dialogue(self, request):
         """Heard input can survive barge-in; cancelled output/action never does.
 
@@ -910,6 +914,17 @@ def capture_decision(request,payload,answer):
     except Exception:pass
 
 POST_SECONDS_DEFAULT=5.0
+
+def post_rows(dialogue):
+    """Recap rows for a summary post: owner voice turns, oldest first."""
+    rows=[]
+    for entry in dialogue or ():
+        if not isinstance(entry,dict):continue
+        user=' '.join(str(entry.get('user') or '').split())
+        reply=' '.join(str(entry.get('reply') or '').split())
+        if user:rows.append(dict(speaker='Connor',text=user,scope='voice'))
+        if reply:rows.append(dict(speaker='Gregory',text=reply,scope='voice'))
+    return rows
 
 def post_kinds_for(lane,request):
     """Explicit-ask gate in code: no executor or no ask means no offer at all."""

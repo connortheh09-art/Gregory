@@ -8,7 +8,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'deployments/oldpc')]
 
-from greg_supervised import post_kinds_for, run_post  # noqa: E402
+from greg_supervised import post_kinds_for, post_rows, run_post  # noqa: E402
 from gregory_core.text_post import AsyncTransportAdapter, PostExecutor  # noqa: E402
 
 LIVE = {'serverTime': 1000.0}
@@ -91,3 +91,32 @@ class RunPostTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PostRowsTest(unittest.TestCase):
+    """The summary source: owner voice turns only, oldest first."""
+
+    def test_both_sides_of_a_turn_become_rows(self):
+        rows = post_rows([dict(user='where are you', reply='north tower')])
+        self.assertEqual(rows, [dict(speaker='Connor', text='where are you', scope='voice'),
+                                dict(speaker='Gregory', text='north tower', scope='voice')])
+
+    def test_empty_reply_is_skipped(self):
+        rows = post_rows([dict(user='hello', reply='')])
+        self.assertEqual([row['speaker'] for row in rows], ['Connor'])
+
+    def test_non_mapping_entries_are_skipped(self):
+        self.assertEqual(post_rows([None, 'x', 3]), [])
+
+    def test_whitespace_is_collapsed(self):
+        rows = post_rows([dict(user='  two   words ', reply='')])
+        self.assertEqual(rows[0]['text'], 'two words')
+
+    def test_rows_survive_the_summary_allowlist(self):
+        from gregory_core.text_post import summary_body
+        body = summary_body(post_rows([dict(user='go north', reply='moving')]))
+        self.assertEqual(body, 'Connor: go north\nGregory: moving')
+
+    def test_empty_dialogue_records_nothing(self):
+        from gregory_core.text_post import NOTHING_RECORDED, summary_body
+        self.assertEqual(summary_body(post_rows([])), NOTHING_RECORDED)
