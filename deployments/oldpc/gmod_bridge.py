@@ -2187,7 +2187,7 @@ def _run_bridge(a, ap, capture_gate=None):
                     tracker.close(ready_trace.correlation_id,'note_recorded')
                 ready_trace = None
                 ready = None
-            if future is None and now >= request_due and (mode == "chat" or PLAYERCORE is None or now >= agenda.next_at) and not (mode == "chat" and (intent.plan or intent.answered)) and (PLAYERCORE is None or mode == "chat" or (not (game_tasks is not None and game_tasks.engaged) and not PLAYERCORE.goals.active and (PLAYERCORE.needs_brain or now >= agenda.reconsider_at))):
+            if future is None and not (supervised is not None and supervised.owner_turn_waiting()) and now >= request_due and (mode == "chat" or PLAYERCORE is None or now >= agenda.next_at) and not (mode == "chat" and (intent.plan or intent.answered)) and (PLAYERCORE is None or mode == "chat" or (not (game_tasks is not None and game_tasks.engaged) and not PLAYERCORE.goals.active and (PLAYERCORE.needs_brain or now >= agenda.reconsider_at))):
                 # Goal refresh gets its OWN call. Bundling it into the action prompt
                 # never worked: the model silently omitted self_goal, so one string
                 # stuck for 3568 ticks. Refresh when there is no goal, the goal has

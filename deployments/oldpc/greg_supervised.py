@@ -440,6 +440,11 @@ class SupervisedLane:
         """Recap rows for a summary post: owner turns, oldest first."""
         with self.lock:return post_rows(list(self.dialogue),owner_name=getattr(self,'owner_name','Connor'))
 
+    def owner_turn_waiting(self):
+        """A queued voice or owner-text turn outranks any agenda pick."""
+        with self.lock:rows=list(self.queue)
+        return next_turn_priority(rows+[getattr(self,'request',None)]) is not None
+
     def voice_dialogue(self, request):
         """Heard input can survive barge-in; cancelled output/action never does.
 
@@ -915,6 +920,20 @@ def capture_decision(request,payload,answer):
     except Exception:pass
 
 POST_SECONDS_DEFAULT=5.0
+
+def next_turn_priority(requests):
+    """Who goes next: a queued owner voice turn beats text, both beat the agenda.
+
+    Only requests that can actually speak are counted; sensors, imports and
+    game-attention turns do not hold the agenda back.
+    """
+    best=None
+    for request in requests or ():
+        if not isinstance(request,dict) or request.get('kind')!='chat':continue
+        if request.get('game_attention') or request.get('inbox_voice_claim'):continue
+        if request.get('voice_metadata'):return 'voice'
+        if request.get('owner_text') or request.get('text_source')=='discord':best='text'
+    return best
 
 def post_rows(dialogue,*,owner_name='Connor'):
     """Recap rows for a summary post, oldest first, scope taken from the record.

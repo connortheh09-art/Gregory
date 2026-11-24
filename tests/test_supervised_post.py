@@ -8,7 +8,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'deployments/oldpc')]
 
-from greg_supervised import post_kinds_for, post_rows, run_post  # noqa: E402
+from greg_supervised import next_turn_priority, post_kinds_for, post_rows, run_post  # noqa: E402
 from gregory_core.text_post import AsyncTransportAdapter, PostExecutor  # noqa: E402
 
 LIVE = {'serverTime': 1000.0}
@@ -148,3 +148,27 @@ class PostRowsTest(unittest.TestCase):
     def test_empty_dialogue_records_nothing(self):
         from gregory_core.text_post import NOTHING_RECORDED, summary_body
         self.assertEqual(summary_body(post_rows([])), NOTHING_RECORDED)
+
+
+class TurnPriorityTest(unittest.TestCase):
+    """Voice outranks owner text; both hold the agenda back."""
+
+    def test_voice_wins(self):
+        rows = [dict(kind='chat', text='hi', owner_text=True),
+                dict(kind='chat', text='hey', voice_metadata=dict(request_id='r1'))]
+        self.assertEqual(next_turn_priority(rows), 'voice')
+
+    def test_owner_text_is_next(self):
+        self.assertEqual(next_turn_priority([dict(kind='chat', text='hi', owner_text=True)]), 'text')
+
+    def test_discord_text_source_counts(self):
+        self.assertEqual(next_turn_priority([dict(kind='chat', text='hi', text_source='discord')]), 'text')
+
+    def test_game_attention_does_not_hold_the_agenda(self):
+        self.assertEqual(next_turn_priority([dict(kind='chat', text='x', game_attention=True)]), None)
+
+    def test_inbox_claims_do_not_hold_the_agenda(self):
+        self.assertEqual(next_turn_priority([dict(kind='chat', text='x', inbox_voice_claim=True)]), None)
+
+    def test_sensors_and_junk_are_ignored(self):
+        self.assertEqual(next_turn_priority([None, 'x', dict(kind='sensor')]), None)
