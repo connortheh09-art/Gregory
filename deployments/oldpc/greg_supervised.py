@@ -437,8 +437,8 @@ class SupervisedLane:
         with self.lock:return list(self.dialogue)
 
     def post_rows(self):
-        """Recap rows for a summary post: owner voice turns, oldest first."""
-        with self.lock:return post_rows(list(self.dialogue))
+        """Recap rows for a summary post: owner turns, oldest first."""
+        with self.lock:return post_rows(list(self.dialogue),owner_name=getattr(self,'owner_name','Connor'))
 
     def voice_dialogue(self, request):
         """Heard input can survive barge-in; cancelled output/action never does.
@@ -870,7 +870,8 @@ class SupervisedLane:
                 self._queue_import(trace)
         if request['kind'] == 'chat' and (success or listened) and not request.get('inbox_voice_claim') and not request.get('game_attention'):
             with self.lock:
-                self.dialogue.append(dict(user=request['text'], reply=row['say'], scope='voice',
+                self.dialogue.append(dict(user=request['text'], reply=row['say'],
+                    scope='voice' if request.get('voice_metadata') else 'game',
                     qualification='model selected listening; no speech' if row.get('voice_wait') else qualification))
 
 
@@ -915,7 +916,7 @@ def capture_decision(request,payload,answer):
 
 POST_SECONDS_DEFAULT=5.0
 
-def post_rows(dialogue):
+def post_rows(dialogue,*,owner_name='Connor'):
     """Recap rows for a summary post, oldest first, scope taken from the record.
 
     The scope is tagged where the turn is written, never inferred from the text
@@ -928,7 +929,7 @@ def post_rows(dialogue):
         if scope not in ('voice','game','channel'):continue
         user=' '.join(str(entry.get('user') or '').split())
         reply=' '.join(str(entry.get('reply') or '').split())
-        if user:rows.append(dict(speaker='Connor',text=user,scope=scope,owner=entry.get('owner') is True))
+        if user:rows.append(dict(speaker=owner_name,text=user,scope=scope,owner=entry.get('owner') is True))
         if reply:rows.append(dict(speaker='Gregory',text=reply,scope=scope))
     return rows
 

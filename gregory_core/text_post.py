@@ -32,7 +32,7 @@ POSTER_TIMEOUT = 2.5
 ROW_TEXT_MAX = 200
 SUMMARY_ROWS = 12
 
-NOTHING_RECORDED = 'Nothing recorded since the last summary.'
+NOTHING_RECORDED = 'Nothing recorded recently.'
 
 POST_VERBS = ('post', 'posting', 'publish', 'share')
 POST_OBJECTS = ('summary', 'recap', 'update', 'coordinates', 'position', 'where you are',

@@ -113,7 +113,7 @@ class PostRowsTest(unittest.TestCase):
         import inspect
         import greg_supervised
         source = inspect.getsource(greg_supervised)
-        self.assertIn("reply=row['say'], scope='voice'", source)
+        self.assertIn("scope='voice' if request.get('voice_metadata') else 'game'", source)
 
     def test_an_entry_without_a_scope_is_dropped_not_guessed(self):
         self.assertEqual(post_rows([dict(user='hi', reply='hello')]), [])
@@ -136,6 +136,14 @@ class PostRowsTest(unittest.TestCase):
         from gregory_core.text_post import summary_body
         body = summary_body(post_rows([self.recorded(user='go north', reply='moving')]))
         self.assertEqual(body, 'Connor: go north\nGregory: moving')
+
+    def test_typed_in_game_chat_is_tagged_game(self):
+        rows = post_rows([self.recorded(scope='game')])
+        self.assertEqual([row['scope'] for row in rows], ['game', 'game'])
+
+    def test_the_configured_owner_name_is_used(self):
+        rows = post_rows([self.recorded()], owner_name='Sam')
+        self.assertEqual(rows[0]['speaker'], 'Sam')
 
     def test_empty_dialogue_records_nothing(self):
         from gregory_core.text_post import NOTHING_RECORDED, summary_body
