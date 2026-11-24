@@ -12,6 +12,9 @@ Contract (see references/DISCORD_TEXT_V1_DRAFT_2026-11-24.md):
 """
 from __future__ import annotations
 
+import inspect
+import math
+
 KINDS = ('summary', 'coordinates')
 NOTE_MAX = 80
 STALE_SECONDS = 10.0
@@ -43,6 +46,9 @@ def clean_note(note):
     return text
 
 
+ALLOWED_SCOPES = ('voice', 'game')
+
+
 def _number(value):
     value = float(value)
     if value == int(value):
@@ -59,19 +65,31 @@ def coordinates_body(snapshot, *, snapshot_at, now, max_age=STALE_SECONDS):
         raise PostRefused('snapshot has no current_position')
     if snapshot_at is None:
         raise PostRefused('snapshot age is unknown')
+    try:
+        coords = [float(value) for value in position]
+    except (TypeError, ValueError) as error:
+        raise PostRefused(f'position is not numeric: {error}') from error
+    if not all(math.isfinite(value) for value in coords):
+        raise PostRefused('position is not finite')
     age = float(now) - float(snapshot_at)
     if age < 0:
         age = 0.0
     if age > max_age:
         return f'position unavailable ({int(round(age))}s old)'
-    x, y, z = (_number(v) for v in position)
+    x, y, z = (_number(v) for v in coords)
     return f'Position: {x}, {y}, {z}.'
 
 
 def _usable(row):
+    """Allowlist, not denylist: only rows we can positively attribute to an allowed source."""
     if not isinstance(row, dict):
         return None
-    if row.get('scope') == 'dm':
+    scope = row.get('scope')
+    if scope in ALLOWED_SCOPES:
+        pass
+    elif scope == 'channel' and row.get('owner') is True:
+        pass
+    else:
         return None
     if row.get('kind') in ('force_stop', 'force_back'):
         return None
@@ -107,9 +125,10 @@ def compose(action, *, snapshot=None, snapshot_at=None, now=0.0,
 class PostExecutor:
     """Composes and sends one post against a plain transport handle.
 
-    The handle only needs `send(channel, body)` — synchronous or awaitable,
-    returning anything truthy on success. Nothing here knows about the bridge,
-    the Core, or Discord: that is what lets the same executor run on the
+    The handle only needs `send(channel, body)` — synchronous, or awaitable when
+    you call `arun()`. `run()` rejects an awaitable result as failed rather than
+    reporting a coroutine as a delivered post. Nothing here knows about the
+    bridge, the Core, or Discord: that is what lets the same executor run on the
     always-on Core host later.
 
     A refusal or a failed send never raises to the caller; it returns an
@@ -133,20 +152,52 @@ class PostExecutor:
         except Exception:  # journaling must never break a turn
             pass
 
-    def run(self, action, *, snapshot=None, snapshot_at=None, now=0.0, rows=()):
+    def _prepare(self, action, snapshot, snapshot_at, now, rows):
+        """Compose first; a refusal never reaches the transport."""
         try:
-            body = compose(action, snapshot=snapshot, snapshot_at=snapshot_at,
-                           now=now, rows=rows, max_age=self.max_age)
+            return compose(action, snapshot=snapshot, snapshot_at=snapshot_at,
+                           now=now, rows=rows, max_age=self.max_age), None
         except PostRefused as error:
             self._record('post_refused', reason=str(error), action=dict(action or {}))
-            return dict(state='refused', body='', error='refused', reason=str(error),
-                        channel=self.channel)
+            return None, dict(state='refused', body='', error='refused', reason=str(error),
+                              channel=self.channel)
+
+    def _sent(self, body, result):
+        receipt = '' if result is None else str(result)
+        self._record('post_sent', receipt=receipt, body=body, channel=self.channel)
+        return dict(state='sent', body=body, error='', receipt=receipt, channel=self.channel)
+
+    def _failed(self, body, error, category=None):
+        category = category or type(error).__name__
+        self._record('post_failed', error=category, body=body, channel=self.channel)
+        return dict(state='failed', body=body, error=category, channel=self.channel)
+
+    def run(self, action, *, snapshot=None, snapshot_at=None, now=0.0, rows=()):
+        """Synchronous transports only. An awaitable send is closed and failed."""
+        body, early = self._prepare(action, snapshot, snapshot_at, now, rows)
+        if early is not None:
+            return early
         try:
             result = self.transport.send(self.channel, body)
         except Exception as error:
-            category = type(error).__name__
-            self._record('post_failed', error=category, body=body, channel=self.channel)
-            return dict(state='failed', body=body, error=category, channel=self.channel)
-        self._record('post_sent', receipt=str(result or ''), body=body, channel=self.channel)
-        return dict(state='sent', body=body, error='', receipt=str(result or ''),
-                    channel=self.channel)
+            return self._failed(body, error)
+        if inspect.isawaitable(result):
+            closer = getattr(result, 'close', None)
+            if callable(closer):
+                closer()
+            return self._failed(body, RuntimeError('awaitable transport needs arun()'),
+                                category='AsyncTransportUnsupported')
+        return self._sent(body, result)
+
+    async def arun(self, action, *, snapshot=None, snapshot_at=None, now=0.0, rows=()):
+        """Awaitable transports. A send that fails or raises is journaled, not raised."""
+        body, early = self._prepare(action, snapshot, snapshot_at, now, rows)
+        if early is not None:
+            return early
+        try:
+            result = self.transport.send(self.channel, body)
+            if inspect.isawaitable(result):
+                result = await result
+        except Exception as error:
+            return self._failed(body, error)
+        return self._sent(body, result)

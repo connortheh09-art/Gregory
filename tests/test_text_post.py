@@ -40,6 +40,20 @@ class CoordinatesTest(unittest.TestCase):
                                  snapshot=SNAPSHOT, snapshot_at=110.0, now=100.0)
         self.assertTrue(body.startswith('Position:'))
 
+    def test_non_numeric_position_is_refused(self):
+        for position in (['a', 0, 0], [None, 0, 0], [{}, 0, 0]):
+            with self.assertRaises(PostRefused):
+                text_post.compose({'action': 'post', 'kind': 'coordinates'},
+                                  snapshot={'current_position': position},
+                                  snapshot_at=100.0, now=100.0)
+
+    def test_non_finite_position_is_refused(self):
+        for value in (float('nan'), float('inf'), float('-inf')):
+            with self.assertRaises(PostRefused):
+                text_post.compose({'action': 'post', 'kind': 'coordinates'},
+                                  snapshot={'current_position': [value, 0.0, 0.0]},
+                                  snapshot_at=100.0, now=100.0)
+
 
 class SummaryTest(unittest.TestCase):
     ROWS = [
@@ -47,15 +61,36 @@ class SummaryTest(unittest.TestCase):
         {'speaker': 'Gregory', 'text': 'stopped at eleven seconds', 'scope': 'voice'},
         {'speaker': 'Gregory', 'text': '[listen]', 'scope': 'voice'},
         {'speaker': 'Connor', 'text': 'a private thing', 'scope': 'dm'},
+        {'speaker': 'Connor', 'text': 'an inbox secret', 'scope': 'inbox'},
+        {'speaker': 'Sam', 'text': 'hi from the channel', 'scope': 'channel', 'owner': False},
+        {'speaker': 'Connor', 'text': 'owner said this in channel', 'scope': 'channel', 'owner': True},
         {'speaker': 'Gregory', 'text': 'force stop', 'kind': 'force_stop'},
         {'speaker': 'Connor', 'text': 'now check the walk', 'scope': 'voice'},
     ]
 
     def test_only_allowed_rows_are_summarised(self):
-        body = text_post.compose({'action': 'post', 'kind': 'summary'}, rows=self.ROWS)
+        rows = [row for row in self.ROWS if row.get('text') != 'owner said this in channel']
+        body = text_post.compose({'action': 'post', 'kind': 'summary'}, rows=rows)
         self.assertEqual(body, 'Connor: run the stop test\n'
                                'Gregory: stopped at eleven seconds\n'
                                'Connor: now check the walk')
+
+    def test_unknown_scope_is_excluded(self):
+        body = text_post.compose({'action': 'post', 'kind': 'summary'}, rows=self.ROWS)
+        self.assertNotIn('inbox secret', body)
+
+    def test_other_people_channel_rows_are_excluded(self):
+        body = text_post.compose({'action': 'post', 'kind': 'summary'}, rows=self.ROWS)
+        self.assertNotIn('Sam', body)
+
+    def test_owner_channel_rows_are_included(self):
+        body = text_post.compose({'action': 'post', 'kind': 'summary'}, rows=self.ROWS)
+        self.assertIn('owner said this in channel', body)
+
+    def test_rows_without_a_scope_are_excluded(self):
+        body = text_post.compose({'action': 'post', 'kind': 'summary'},
+                                 rows=[{'speaker': 'Connor', 'text': 'unattributed'}])
+        self.assertEqual(body, text_post.NOTHING_RECORDED)
 
     def test_dm_text_never_reaches_a_summary(self):
         body = text_post.compose({'action': 'post', 'kind': 'summary'}, rows=self.ROWS)
@@ -71,7 +106,7 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(body, text_post.NOTHING_RECORDED)
 
     def test_window_keeps_the_last_rows(self):
-        rows = [{'speaker': 'Connor', 'text': f'line {i}'} for i in range(20)]
+        rows = [{'speaker': 'Connor', 'text': f'line {i}', 'scope': 'voice'} for i in range(20)]
         body = text_post.compose({'action': 'post', 'kind': 'summary'}, rows=rows)
         lines = body.splitlines()
         self.assertEqual(len(lines), text_post.SUMMARY_ROWS)
@@ -79,30 +114,30 @@ class SummaryTest(unittest.TestCase):
 
     def test_whitespace_is_normalised(self):
         body = text_post.compose({'action': 'post', 'kind': 'summary'},
-                                 rows=[{'speaker': 'Connor', 'text': '  spaced\tout  '}])
+                                 rows=[{'speaker': 'Connor', 'text': '  spaced\tout  ', 'scope': 'voice'}])
         self.assertEqual(body, 'Connor: spaced out')
 
 
 class NoteTest(unittest.TestCase):
     def test_note_prefixes_the_body(self):
         body = text_post.compose({'action': 'post', 'kind': 'summary', 'note': 'Ran the stop test'},
-                                 rows=[{'speaker': 'Connor', 'text': 'go'}])
+                                 rows=[{'speaker': 'Connor', 'text': 'go', 'scope': 'voice'}])
         self.assertEqual(body, 'Ran the stop test\nConnor: go')
 
     def test_note_with_digits_is_refused(self):
         with self.assertRaises(PostRefused):
             text_post.compose({'action': 'post', 'kind': 'summary', 'note': 'test 2'},
-                              rows=[{'speaker': 'Connor', 'text': 'go'}])
+                              rows=[{'speaker': 'Connor', 'text': 'go', 'scope': 'voice'}])
 
     def test_long_note_is_capped(self):
         body = text_post.compose({'action': 'post', 'kind': 'summary', 'note': 'x' * 200},
-                                 rows=[{'speaker': 'Connor', 'text': 'go'}])
+                                 rows=[{'speaker': 'Connor', 'text': 'go', 'scope': 'voice'}])
         first = body.splitlines()[0]
         self.assertEqual(len(first), text_post.NOTE_MAX)
 
     def test_blank_note_is_omitted(self):
         body = text_post.compose({'action': 'post', 'kind': 'summary', 'note': '   '},
-                                 rows=[{'speaker': 'Connor', 'text': 'go'}])
+                                 rows=[{'speaker': 'Connor', 'text': 'go', 'scope': 'voice'}])
         self.assertEqual(body, 'Connor: go')
 
 

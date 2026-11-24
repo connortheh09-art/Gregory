@@ -19,6 +19,20 @@ class FakeTransport:
         return 'message-1'
 
 
+class AsyncFakeTransport:
+    def __init__(self, error=None, value='message-async'):
+        self.sent = []
+        self.error = error
+        self.value = value
+        self.closed = False
+
+    async def send(self, channel, body):
+        if self.error is not None:
+            raise self.error
+        self.sent.append((channel, body))
+        return self.value
+
+
 class ExecutorTest(unittest.TestCase):
     def make(self, transport=None, journal=None, channel='test-channel'):
         return PostExecutor(transport or FakeTransport(), channel=channel, journal=journal)
@@ -81,6 +95,54 @@ class ExecutorTest(unittest.TestCase):
     def test_transport_without_send_is_rejected(self):
         with self.assertRaises(ValueError):
             PostExecutor(object(), channel='test-channel')
+
+    def test_async_transport_is_not_reported_as_sent(self):
+        rows = []
+        transport = AsyncFakeTransport()
+        executor = self.make(transport, journal=lambda kind, row: rows.append((kind, row)))
+        outcome = executor.run({'action': 'post', 'kind': 'coordinates'},
+                               snapshot=SNAPSHOT, snapshot_at=100.0, now=101.0)
+        self.assertEqual(outcome['state'], 'failed')
+        self.assertEqual(outcome['error'], 'AsyncTransportUnsupported')
+        self.assertEqual(transport.sent, [])
+        self.assertEqual(rows[0][0], 'post_failed')
+
+    def test_arun_awaits_the_transport(self):
+        import asyncio
+        transport = AsyncFakeTransport()
+        executor = self.make(transport)
+        outcome = asyncio.run(executor.arun({'action': 'post', 'kind': 'coordinates'},
+                                            snapshot=SNAPSHOT, snapshot_at=100.0, now=101.0))
+        self.assertEqual(outcome['state'], 'sent')
+        self.assertEqual(outcome['receipt'], 'message-async')
+        self.assertEqual(transport.sent, [('test-channel', 'Position: 10, 2, -3.')])
+
+    def test_arun_journals_a_failed_await(self):
+        import asyncio
+        rows = []
+        executor = self.make(AsyncFakeTransport(error=ConnectionError('nope')),
+                             journal=lambda kind, row: rows.append((kind, row)))
+        outcome = asyncio.run(executor.arun({'action': 'post', 'kind': 'coordinates'},
+                                            snapshot=SNAPSHOT, snapshot_at=100.0, now=101.0))
+        self.assertEqual(outcome['state'], 'failed')
+        self.assertEqual(outcome['error'], 'ConnectionError')
+        self.assertEqual(rows[0][0], 'post_failed')
+
+    def test_arun_also_handles_a_synchronous_transport(self):
+        import asyncio
+        transport = FakeTransport()
+        outcome = asyncio.run(self.make(transport).arun({'action': 'post', 'kind': 'coordinates'},
+                                                      snapshot=SNAPSHOT, snapshot_at=100.0, now=101.0))
+        self.assertEqual(outcome['state'], 'sent')
+        self.assertEqual(len(transport.sent), 1)
+
+    def test_bad_position_is_refused_not_raised(self):
+        transport = FakeTransport()
+        outcome = self.make(transport).run({'action': 'post', 'kind': 'coordinates'},
+                                          snapshot={'current_position': ['a', 0, 0]},
+                                          snapshot_at=100.0, now=101.0)
+        self.assertEqual(outcome['state'], 'refused')
+        self.assertEqual(transport.sent, [])
 
     def test_missing_channel_is_rejected(self):
         with self.assertRaises(ValueError):
