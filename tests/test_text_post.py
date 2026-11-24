@@ -124,10 +124,11 @@ class NoteTest(unittest.TestCase):
                                  rows=[{'speaker': 'Connor', 'text': 'go', 'scope': 'voice'}])
         self.assertEqual(body, 'Ran the stop test\nConnor: go')
 
-    def test_note_with_digits_is_refused(self):
-        with self.assertRaises(PostRefused):
-            text_post.compose({'action': 'post', 'kind': 'summary', 'note': 'test 2'},
-                              rows=[{'speaker': 'Connor', 'text': 'go', 'scope': 'voice'}])
+    def test_note_with_digits_is_dropped_not_fatal(self):
+        detail = text_post.compose_detail({'action': 'post', 'kind': 'summary', 'note': 'test 2'},
+                                          rows=[{'speaker': 'Connor', 'text': 'go', 'scope': 'voice'}])
+        self.assertEqual(detail['body'], 'Connor: go')
+        self.assertEqual(detail['note_dropped'], 'digits')
 
     def test_long_note_is_capped(self):
         body = text_post.compose({'action': 'post', 'kind': 'summary', 'note': 'x' * 200},
@@ -153,6 +154,13 @@ class ContractTest(unittest.TestCase):
     def test_non_mapping_is_refused(self):
         with self.assertRaises(PostRefused):
             text_post.compose('post a summary')
+
+    def test_note_drop_is_reported_without_losing_the_body(self):
+        detail = text_post.compose_detail(
+            {'action': 'post', 'kind': 'coordinates', 'note': 'at the north tower, floor 3'},
+            snapshot=SNAPSHOT, snapshot_at=100.0, now=101.0)
+        self.assertEqual(detail['body'], 'Position: 120.2, -8, 340.5.')
+        self.assertEqual(detail['note_dropped'], 'digits')
 
     def test_render_is_byte_identical(self):
         args = dict(snapshot=SNAPSHOT, snapshot_at=100.0, now=101.0,

@@ -34,16 +34,20 @@ def check_kind(kind):
     return kind
 
 
-def clean_note(note):
-    """Optional lead-in from the decision. No digits, so numbers stay sourced."""
+def _note_text(note):
+    """Optional lead-in from the decision. Returns (text, dropped_reason).
+
+    A note containing digits is *dropped*, not fatal: the post still goes out
+    with sourced numbers only. The caller journals the drop.
+    """
     if note is None:
-        return ''
+        return '', ''
     text = ' '.join(str(note).split())
     if any(ch.isdigit() for ch in text):
-        raise PostRefused('note must not contain digits')
+        return '', 'digits'
     if len(text) > NOTE_MAX:
         text = text[:NOTE_MAX].rstrip()
-    return text
+    return text, ''
 
 
 ALLOWED_SCOPES = ('voice', 'game')
@@ -108,18 +112,25 @@ def summary_body(rows, *, limit=SUMMARY_ROWS):
     return '\n'.join(lines[-limit:])
 
 
-def compose(action, *, snapshot=None, snapshot_at=None, now=0.0,
-            rows=(), max_age=STALE_SECONDS):
-    """Full post body for one action. Same inputs, byte-identical output."""
+def compose_detail(action, *, snapshot=None, snapshot_at=None, now=0.0,
+                   rows=(), max_age=STALE_SECONDS):
+    """Body plus any note that had to be dropped. Same inputs, same output."""
     if not isinstance(action, dict):
         raise PostRefused('post action must be a mapping')
     kind = check_kind(action.get('kind'))
-    note = clean_note(action.get('note'))
+    note, dropped = _note_text(action.get('note'))
     if kind == 'coordinates':
         body = coordinates_body(snapshot, snapshot_at=snapshot_at, now=now, max_age=max_age)
     else:
         body = summary_body(rows)
-    return f'{note}\n{body}' if note else body
+    return dict(body=f'{note}\n{body}' if note else body, note_dropped=dropped)
+
+
+def compose(action, *, snapshot=None, snapshot_at=None, now=0.0,
+            rows=(), max_age=STALE_SECONDS):
+    """Full post body for one action. Same inputs, byte-identical output."""
+    return compose_detail(action, snapshot=snapshot, snapshot_at=snapshot_at, now=now,
+                         rows=rows, max_age=max_age)['body']
 
 
 class PostExecutor:
@@ -155,12 +166,16 @@ class PostExecutor:
     def _prepare(self, action, snapshot, snapshot_at, now, rows):
         """Compose first; a refusal never reaches the transport."""
         try:
-            return compose(action, snapshot=snapshot, snapshot_at=snapshot_at,
-                           now=now, rows=rows, max_age=self.max_age), None
+            detail = compose_detail(action, snapshot=snapshot, snapshot_at=snapshot_at,
+                                    now=now, rows=rows, max_age=self.max_age)
         except PostRefused as error:
-            self._record('post_refused', reason=str(error), action=dict(action or {}))
+            safe = action if isinstance(action, dict) else {'value': repr(action)}
+            self._record('post_refused', reason=str(error), action=safe)
             return None, dict(state='refused', body='', error='refused', reason=str(error),
                               channel=self.channel)
+        if detail['note_dropped']:
+            self._record('note_dropped', reason=detail['note_dropped'], channel=self.channel)
+        return detail['body'], None
 
     def _sent(self, body, result):
         receipt = '' if result is None else str(result)

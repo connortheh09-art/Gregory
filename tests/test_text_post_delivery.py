@@ -136,6 +136,25 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(outcome['state'], 'sent')
         self.assertEqual(len(transport.sent), 1)
 
+    def test_digit_note_is_dropped_and_the_post_still_goes(self):
+        rows = []
+        transport = FakeTransport()
+        executor = self.make(transport, journal=lambda kind, row: rows.append((kind, row)))
+        outcome = executor.run({'action': 'post', 'kind': 'coordinates', 'note': 'platform 4'},
+                               snapshot=SNAPSHOT, snapshot_at=100.0, now=101.0)
+        self.assertEqual(outcome['state'], 'sent')
+        self.assertEqual(transport.sent[0][1], 'Position: 10, 2, -3.')
+        self.assertEqual([kind for kind, _ in rows], ['note_dropped', 'post_sent'])
+
+    def test_non_mapping_action_is_refused_not_raised(self):
+        rows = []
+        transport = FakeTransport()
+        executor = self.make(transport, journal=lambda kind, row: rows.append((kind, row)))
+        outcome = executor.run('post a summary')
+        self.assertEqual(outcome['state'], 'refused')
+        self.assertEqual(transport.sent, [])
+        self.assertEqual(rows[0][0], 'post_refused')
+
     def test_bad_position_is_refused_not_raised(self):
         transport = FakeTransport()
         outcome = self.make(transport).run({'action': 'post', 'kind': 'coordinates'},
