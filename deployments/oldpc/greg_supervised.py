@@ -697,6 +697,9 @@ class SupervisedLane:
             post_outcome=None
             if (answer.get('intent') or {}).get('action')=='post':
                 post_outcome=run_post(self,answer['intent'],state)
+                if self.game_authority is not None:
+                    event=post_event(post_outcome)
+                    self.game_authority.note(state,event.pop('kind'),**event)
             current = self._probe(generation)
             if (current['stopped'] or identity != tuple(current.get(k) for k in
                     ('bridgeSession', 'controlEpoch', 'map')) or not current.get('enabled') or
@@ -920,6 +923,13 @@ def capture_decision(request,payload,answer):
     except Exception:pass
 
 POST_SECONDS_DEFAULT=5.0
+
+def post_event(outcome):
+    """Event fields for the next turn. Never carries the posted body."""
+    outcome=outcome or {}
+    return dict(kind='post_'+str(outcome.get('state') or 'unknown'),
+                channel=str(outcome.get('channel') or ''),
+                error=str(outcome.get('error') or ''))
 
 def next_turn_priority(requests):
     """Who goes next: a queued owner voice turn beats text, both beat the agenda.

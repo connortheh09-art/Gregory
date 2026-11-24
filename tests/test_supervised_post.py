@@ -8,7 +8,8 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'deployments/oldpc')]
 
-from greg_supervised import next_turn_priority, post_kinds_for, post_rows, run_post  # noqa: E402
+from greg_supervised import (next_turn_priority, post_event, post_kinds_for, post_rows,  # noqa: E402
+                               run_post)
 from gregory_core.text_post import AsyncTransportAdapter, PostExecutor  # noqa: E402
 
 LIVE = {'serverTime': 1000.0}
@@ -172,3 +173,23 @@ class TurnPriorityTest(unittest.TestCase):
 
     def test_sensors_and_junk_are_ignored(self):
         self.assertEqual(next_turn_priority([None, 'x', dict(kind='sensor')]), None)
+
+
+class PostEventTest(unittest.TestCase):
+    """The next turn learns the outcome, never the body."""
+
+    def test_sent_outcome_becomes_an_event(self):
+        event = post_event(dict(state='sent', channel='c1', body='secret text', receipt='m-9'))
+        self.assertEqual(event, dict(kind='post_sent', channel='c1', error=''))
+        self.assertNotIn('body', event)
+
+    def test_failed_outcome_carries_the_error(self):
+        event = post_event(dict(state='failed', error='URLError', channel='c1'))
+        self.assertEqual(event['kind'], 'post_failed')
+        self.assertEqual(event['error'], 'URLError')
+
+    def test_missing_outcome_is_unknown(self):
+        self.assertEqual(post_event(None)['kind'], 'post_unknown')
+
+    def test_refused_outcome_is_named(self):
+        self.assertEqual(post_event(dict(state='refused', error='no_snapshot'))['kind'], 'post_refused')
