@@ -1,15 +1,17 @@
 """Offline tests for the supervised lane's post wiring: ask gate + bounded send."""
 import asyncio
 import sys
+import threading
 import unittest
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'deployments/oldpc')]
 
-from greg_supervised import (next_turn_priority, post_event, post_kinds_for, post_rows,  # noqa: E402
-                               run_post)
+from greg_supervised import (SupervisedLane, next_turn_priority, post_event,  # noqa: E402
+                               post_kinds_for, post_rows, run_post)
 from gregory_core.text_post import AsyncTransportAdapter, PostExecutor  # noqa: E402
 
 LIVE = {'serverTime': 1000.0}
@@ -110,11 +112,29 @@ class PostRowsTest(unittest.TestCase):
         self.assertEqual(rows, [dict(speaker='Connor', text='where are you', scope='voice', owner=False),
                                 dict(speaker='Gregory', text='north tower', scope='voice')])
 
-    def test_the_lane_tags_scope_where_it_writes(self):
-        import inspect
-        import greg_supervised
-        source = inspect.getsource(greg_supervised)
-        self.assertIn("scope='voice' if request.get('voice_metadata') else 'game'", source)
+    def published(self, request, say='hi', success=True):
+        """Call the real published() with only the state it touches."""
+        lane = SimpleNamespace(
+            dialogue=deque(maxlen=8), lock=threading.Lock(), tracker=None,
+            _retire_turn=lambda row, state: None,
+            _resolve_voice_input=lambda request, replied: None,
+            _queue_import=lambda trace: None)
+        SupervisedLane.published(lane, dict(request=request, say=say), success)
+        return list(lane.dialogue)
+
+    def test_a_voice_turn_is_tagged_voice(self):
+        entry = self.published(dict(kind='chat', text='hey', voice_metadata=dict(request_id='r1')))[0]
+        self.assertEqual(entry['scope'], 'voice')
+
+    def test_typed_in_game_chat_is_tagged_game(self):
+        entry = self.published(dict(kind='chat', text='hello'))[0]
+        self.assertEqual(entry['scope'], 'game')
+
+    def test_game_attention_turns_are_not_recorded(self):
+        self.assertEqual(self.published(dict(kind='chat', text='x', game_attention=True)), [])
+
+    def test_inbox_claims_are_not_recorded(self):
+        self.assertEqual(self.published(dict(kind='chat', text='x', inbox_voice_claim=True)), [])
 
     def test_an_entry_without_a_scope_is_dropped_not_guessed(self):
         self.assertEqual(post_rows([dict(user='hi', reply='hello')]), [])

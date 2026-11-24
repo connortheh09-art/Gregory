@@ -233,6 +233,10 @@ class HttpPostTransportTest(unittest.TestCase):
         self.assertEqual(transport_timeout(1.0), 3.2)
         self.assertEqual(transport_timeout(5.0), 4.0)
 
+    def test_poster_timeout_constant_cannot_drift(self):
+        from gregory_core import text_post
+        self.assertEqual(poster.POSTER_TIMEOUT, text_post.POSTER_TIMEOUT)
+
     def test_secret_is_required(self):
         with self.assertRaises(ValueError):
             HttpPostTransport('http://127.0.0.1:18668/post', '')
