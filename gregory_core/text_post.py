@@ -173,23 +173,23 @@ class ChannelTransport:
     def __init__(self, client, *, guild_id=None, mentions_none=None):
         if client is None or not hasattr(client, 'get_channel'):
             raise ValueError('discord client required')
+        if mentions_none is None:
+            raise ValueError('mentions_none is required: pass discord.AllowedMentions.none()')
         self.client = client
         self.guild_id = guild_id
         self.mentions_none = mentions_none
 
     async def send(self, channel, body, *, reply_to=None, allowed_mentions=False):
+        """Post-only: no reply reference, no nonce, mentions always disabled."""
         if allowed_mentions:
             raise ValueError('mentions forbidden')
+        if reply_to is not None:
+            raise ValueError('post transport never sends a reply reference')
         target = self.client.get_channel(int(channel))
         if target is None:
             raise ConnectionError('allowlisted channel unavailable')
-        kwargs = dict(allowed_mentions=self.mentions_none, mention_author=False)
-        if reply_to is not None:
-            kwargs['reference'] = dict(message_id=int(reply_to), channel_id=int(channel),
-                                       guild_id=int(self.guild_id) if self.guild_id else None,
-                                       fail_if_not_exists=False)
-            kwargs['nonce'] = int(reply_to)
-        message = await target.send(body, **kwargs)
+        message = await target.send(body, allowed_mentions=self.mentions_none,
+                                    mention_author=False)
         return str(message.id)
 
 

@@ -228,41 +228,40 @@ class ExecutorTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             asyncio.run(PilotLikeTransport().send('1', 'body', reply_to=None, allowed_mentions=False))
 
+    def test_channel_transport_requires_mentions_none(self):
+        with self.assertRaises(ValueError):
+            ChannelTransport(FakeClient())
+
     def test_channel_transport_sends_without_a_reference(self):
-        import asyncio
         client = FakeClient()
-        outcome = asyncio.run(ChannelTransport(client).send('77', 'Position: 1, 2, 3.',
-                                                       reply_to=None, allowed_mentions=False))
+        mentions = object()
+        outcome = asyncio.run(ChannelTransport(client, mentions_none=mentions).send(
+            '77', 'Position: 1, 2, 3.', reply_to=None, allowed_mentions=False))
         self.assertEqual(outcome, 'm-1')
         call = client.target.calls[0]
         self.assertNotIn('reference', call)
         self.assertNotIn('nonce', call)
-        self.assertIsNone(call['allowed_mentions'])
+        self.assertIs(call['allowed_mentions'], mentions)
         self.assertFalse(call['mention_author'])
 
-    def test_channel_transport_uses_a_reference_when_given_one(self):
-        import asyncio
-        client = FakeClient()
-        asyncio.run(ChannelTransport(client, guild_id=9).send('77', 'body', reply_to='123'))
-        call = client.target.calls[0]
-        self.assertEqual(call['reference']['message_id'], 123)
-        self.assertEqual(call['nonce'], 123)
-        self.assertEqual(call['reference']['guild_id'], 9)
+    def test_channel_transport_refuses_a_reply_reference(self):
+        with self.assertRaises(ValueError):
+            asyncio.run(ChannelTransport(FakeClient(), mentions_none=object()).send(
+                '77', 'body', reply_to='123'))
 
     def test_channel_transport_refuses_mentions(self):
-        import asyncio
         with self.assertRaises(ValueError):
-            asyncio.run(ChannelTransport(FakeClient()).send('77', 'body', allowed_mentions=True))
+            asyncio.run(ChannelTransport(FakeClient(), mentions_none=object()).send(
+                '77', 'body', allowed_mentions=True))
 
     def test_channel_transport_refuses_an_unknown_channel(self):
-        import asyncio
 
         class Empty:
             def get_channel(self, channel_id):
                 return None
 
         with self.assertRaises(ConnectionError):
-            asyncio.run(ChannelTransport(Empty()).send('77', 'body'))
+            asyncio.run(ChannelTransport(Empty(), mentions_none=object()).send('77', 'body'))
 
     def test_dispatcher_returns_pending_and_journals_later(self):
         import time
