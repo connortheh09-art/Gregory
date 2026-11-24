@@ -102,3 +102,51 @@ def compose(action, *, snapshot=None, snapshot_at=None, now=0.0,
     else:
         body = summary_body(rows)
     return f'{note}\n{body}' if note else body
+
+
+class PostExecutor:
+    """Composes and sends one post against a plain transport handle.
+
+    The handle only needs `send(channel, body)` — synchronous or awaitable,
+    returning anything truthy on success. Nothing here knows about the bridge,
+    the Core, or Discord: that is what lets the same executor run on the
+    always-on Core host later.
+
+    A refusal or a failed send never raises to the caller; it returns an
+    outcome with state 'refused' or 'failed' and journals it, so a spoken
+    turn that promised "posting it" can be corrected on the next turn.
+    """
+
+    def __init__(self, transport, *, channel, journal=None, max_age=STALE_SECONDS):
+        if transport is None or not hasattr(transport, 'send'):
+            raise ValueError('transport with send(channel, body) required')
+        if not channel:
+            raise ValueError('post channel required')
+        self.transport = transport
+        self.channel = str(channel)
+        self.max_age = float(max_age)
+        self._journal = journal or (lambda kind, row: None)
+
+    def _record(self, kind, **row):
+        try:
+            self._journal(kind, row)
+        except Exception:  # journaling must never break a turn
+            pass
+
+    def run(self, action, *, snapshot=None, snapshot_at=None, now=0.0, rows=()):
+        try:
+            body = compose(action, snapshot=snapshot, snapshot_at=snapshot_at,
+                           now=now, rows=rows, max_age=self.max_age)
+        except PostRefused as error:
+            self._record('post_refused', reason=str(error), action=dict(action or {}))
+            return dict(state='refused', body='', error='refused', reason=str(error),
+                        channel=self.channel)
+        try:
+            result = self.transport.send(self.channel, body)
+        except Exception as error:
+            category = type(error).__name__
+            self._record('post_failed', error=category, body=body, channel=self.channel)
+            return dict(state='failed', body=body, error=category, channel=self.channel)
+        self._record('post_sent', receipt=str(result or ''), body=body, channel=self.channel)
+        return dict(state='sent', body=body, error='', receipt=str(result or ''),
+                    channel=self.channel)
