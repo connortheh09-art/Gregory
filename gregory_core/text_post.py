@@ -12,6 +12,7 @@ Contract (see references/DISCORD_TEXT_V1_DRAFT_2026-11-24.md):
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import math
 
@@ -22,6 +23,30 @@ ROW_TEXT_MAX = 200
 SUMMARY_ROWS = 12
 
 NOTHING_RECORDED = 'Nothing recorded since the last summary.'
+
+POST_VERBS = ('post', 'posting', 'publish', 'share')
+POST_OBJECTS = ('summary', 'recap', 'update', 'coordinates', 'position', 'where you are',
+                'what we did', 'everything we did')
+POST_NEGATIONS = ('not', "don't", 'dont', 'never', 'no need')
+
+
+def asked_to_post(text):
+    """Code gate for the explicit ask: an owner request to post, not idle talk.
+
+    "Gregory, post a summary" passes; "maybe we should post this at some point"
+    does not (no object); "don't post the summary" is refused (negation).
+    """
+    words = ' '.join(str(text or '').lower().split())
+    if not words:
+        return False
+    tokens = words.split()
+    verb_at = next((i for i, word in enumerate(tokens)
+                    if word.strip('.,!?') in POST_VERBS), None)
+    if verb_at is None:
+        return False
+    if any(word.strip('.,!?') in POST_NEGATIONS for word in tokens[max(0, verb_at - 3):verb_at]):
+        return False
+    return any(phrase in words for phrase in POST_OBJECTS)
 
 
 class PostRefused(ValueError):
@@ -133,6 +158,36 @@ def compose(action, *, snapshot=None, snapshot_at=None, now=0.0,
                          rows=rows, max_age=max_age)['body']
 
 
+class AsyncTransportAdapter:
+    """Adapts the real Discord transport signature to `send(channel, body)`.
+
+    `tools/gregory_discord_text.py` sends with `reply_to` and `allowed_mentions`
+    keyword-only. Every post therefore goes out with no reply reference and
+    `allowed_mentions=False`, so a transcript containing "@everyone" pings nobody.
+    """
+
+    def __init__(self, transport, *, reply_to=None):
+        if transport is None or not hasattr(transport, 'send'):
+            raise ValueError('transport with send(...) required')
+        self.transport = transport
+        self.reply_to = reply_to
+
+    def send(self, channel, body):
+        return self.transport.send(channel, body, reply_to=self.reply_to,
+                                   allowed_mentions=False)
+
+
+def run_bounded(executor, action, *, seconds, **kwargs):
+    """`arun` under a hard deadline. A timeout is a failed post, never a raise."""
+    async def attempt():
+        return await asyncio.wait_for(executor.arun(action, **kwargs), timeout=float(seconds))
+
+    try:
+        return asyncio.run(attempt())
+    except (asyncio.TimeoutError, TimeoutError):
+        return executor.mark_failed('Timeout')
+
+
 class PostExecutor:
     """Composes and sends one post against a plain transport handle.
 
@@ -186,6 +241,10 @@ class PostExecutor:
         category = category or type(error).__name__
         self._record('post_failed', error=category, body=body, channel=self.channel)
         return dict(state='failed', body=body, error=category, channel=self.channel)
+
+    def mark_failed(self, category, body=''):
+        """Journal a failure decided outside the send (a deadline, for instance)."""
+        return self._failed(body, RuntimeError(category), category=category)
 
     def run(self, action, *, snapshot=None, snapshot_at=None, now=0.0, rows=()):
         """Synchronous transports only. An awaitable send is closed and failed."""

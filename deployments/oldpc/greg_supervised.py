@@ -653,10 +653,12 @@ class SupervisedLane:
                 if self.turn_taking and request.get('voice_metadata') else '')
             prefix=spoken_style+capabilities+attention
             contract=None;decision_context={}
+            post_kinds=None
             if task_view:
-                from gregory_core.decision_contract import TurnChoices
+                from gregory_core.decision_contract import TurnChoices,post_hint
                 contract=TurnChoices(task_view)
-                prefix+=contract.hint
+                post_kinds=post_kinds_for(self,request)
+                prefix+=contract.hint+(post_hint(post_kinds) if post_kinds else '')
             prompt,ids=bounded_turn_prompt(prefix,request['text'],live,evidence,self.voice_dialogue(request),
                 internal=bool(request.get('game_attention')),task_view=contract.view if contract else task_view,
                 decision_context=decision_context)
@@ -666,7 +668,7 @@ class SupervisedLane:
                 decision_schema=contract.schema(decision_context['task_view'],
                     decision_context['live'].get('activity_options',{}),memory_ids=ids,
                     internal=bool(request.get('game_attention')),screen=bool(screen_args),
-                    listen=bool(self.turn_taking and request.get('voice_metadata')))
+                    listen=bool(self.turn_taking and request.get('voice_metadata')),post=post_kinds)
                 payload['response_schema']=decision_schema
             answer=(self.game_authority.think(payload) if self.game_authority is not None
                     else self.core.call('think',payload))
@@ -683,6 +685,9 @@ class SupervisedLane:
                         answer['intent']==dict(action='voice_turn',kind='listen')):
                     raise RecordingRefused('unavailable voice floor action')
                 voice_wait=True
+            post_outcome=None
+            if (answer.get('intent') or {}).get('action')=='post':
+                post_outcome=run_post(self,answer['intent'],live)
             current = self._probe(generation)
             if (current['stopped'] or identity != tuple(current.get(k) for k in
                     ('bridgeSession', 'controlEpoch', 'map')) or not current.get('enabled') or
@@ -691,7 +696,8 @@ class SupervisedLane:
             return dict(say='' if voice_wait else answer['say'], voice_wait=voice_wait, dispatched=False,
                 memory_evidence=[h for h in evidence if h['id'] in ids],
                 game_intent=answer.get('intent') if task_view and not voice_wait else None, game_task_view=task_view,
-                screen_observations=answer.get('screen_observations',[]),activity_options=live.get('activity_options',{}))
+                screen_observations=answer.get('screen_observations',[]),activity_options=live.get('activity_options',{}),
+                post_outcome=post_outcome)
         # Queue admission is not durability. Wait boundedly for this exact event.
         deadline = time.monotonic() + 2
         while True:
@@ -902,6 +908,31 @@ def capture_decision(request,payload,answer):
                  answer={k:answer.get(k) for k in ('intent','say','used_memory_ids')} if isinstance(answer,dict) else repr(answer)[:2000])
         with open(path,'a',encoding='utf8') as f:f.write(json.dumps(row,ensure_ascii=False,default=str)+'\n')
     except Exception:pass
+
+POST_SECONDS_DEFAULT=5.0
+
+def post_kinds_for(lane,request):
+    """Explicit-ask gate in code: no executor or no ask means no offer at all."""
+    if getattr(lane,'post_executor',None) is None:return None
+    if request.get('game_attention'):return None
+    from gregory_core.text_post import asked_to_post
+    if not asked_to_post(request.get('text')):return None
+    from gregory_core.decision_contract import POST_KINDS
+    return list(POST_KINDS)
+
+def run_post(lane,action,live):
+    """Bounded send, off the speech path. Returns an outcome; never raises."""
+    executor=getattr(lane,'post_executor',None)
+    if executor is None:return dict(state='refused',error='no_post_transport',body='',channel='')
+    rows=getattr(lane,'post_rows',None)
+    rows=rows() if callable(rows) else (rows or ())
+    try:
+        from gregory_core.text_post import run_bounded
+        return run_bounded(executor,action,seconds=float(getattr(lane,'post_seconds',POST_SECONDS_DEFAULT)),
+            snapshot=live,snapshot_at=(live or {}).get('serverTime'),now=time.time(),rows=rows)
+    except Exception as error:
+        return dict(state='failed',error=type(error).__name__,body='',
+                    channel=getattr(executor,'channel',''))
 
 def bounded_turn_prompt(prefix,question,live,evidence,dialogue,*,internal=False,task_view=None,decision_context=None):
     """Keep executable context/current question whole; evict optional older dialogue first."""

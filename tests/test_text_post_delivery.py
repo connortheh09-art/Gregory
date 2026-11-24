@@ -33,6 +33,22 @@ class AsyncFakeTransport:
         return self.value
 
 
+class RealSignatureTransport:
+    """Mirrors tools/gregory_discord_text.py:65 — keyword-only reply_to/allowed_mentions."""
+
+    def __init__(self, delay=0.0):
+        self.calls = []
+        self.delay = delay
+
+    async def send(self, channel, body, *, reply_to, allowed_mentions):
+        if self.delay:
+            import asyncio
+            await asyncio.sleep(self.delay)
+        self.calls.append(dict(channel=channel, body=body, reply_to=reply_to,
+                               allowed_mentions=allowed_mentions))
+        return 'real-1'
+
+
 class ExecutorTest(unittest.TestCase):
     def make(self, transport=None, journal=None, channel='test-channel'):
         return PostExecutor(transport or FakeTransport(), channel=channel, journal=journal)
@@ -154,6 +170,28 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(outcome['state'], 'refused')
         self.assertEqual(transport.sent, [])
         self.assertEqual(rows[0][0], 'post_refused')
+
+    def test_adapter_matches_the_real_transport_signature(self):
+        import asyncio
+        from gregory_core.text_post import AsyncTransportAdapter
+        real = RealSignatureTransport()
+        executor = self.make(AsyncTransportAdapter(real))
+        outcome = asyncio.run(executor.arun({'action': 'post', 'kind': 'coordinates'},
+                                            snapshot=SNAPSHOT, snapshot_at=100.0, now=101.0))
+        self.assertEqual(outcome['state'], 'sent')
+        self.assertEqual(real.calls[0]['reply_to'], None)
+        self.assertEqual(real.calls[0]['allowed_mentions'], False)
+
+    def test_run_bounded_turns_a_timeout_into_a_failed_post(self):
+        from gregory_core.text_post import AsyncTransportAdapter, run_bounded
+        rows = []
+        executor = self.make(AsyncTransportAdapter(RealSignatureTransport(delay=5)),
+                             journal=lambda kind, row: rows.append((kind, row)))
+        outcome = run_bounded(executor, {'action': 'post', 'kind': 'coordinates'},
+                              seconds=0.05, snapshot=SNAPSHOT, snapshot_at=100.0, now=101.0)
+        self.assertEqual(outcome['state'], 'failed')
+        self.assertEqual(outcome['error'], 'Timeout')
+        self.assertEqual(rows[0][0], 'post_failed')
 
     def test_bad_position_is_refused_not_raised(self):
         transport = FakeTransport()
