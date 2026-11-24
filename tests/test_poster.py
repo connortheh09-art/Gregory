@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'tools')]
 
 import gregory_poster as poster  # noqa: E402
-from gregory_core.text_post import HttpPostTransport, PostExecutor  # noqa: E402
+from gregory_core.text_post import HttpPostTransport, PostExecutor, transport_timeout  # noqa: E402
 
 TOKEN = 'bot-token'
 SECRET = 'shared-secret'
@@ -141,6 +141,12 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(self.posted, [])
 
+    def test_non_ascii_secret_is_refused_not_a_crash(self):
+        status, payload = self.call({'body': 'hello'}, secret='caf\u00e9')
+        self.assertEqual(status, 403)
+        self.assertEqual(payload['error'], 'bad secret')
+        self.assertEqual(self.posted, [])
+
     def test_unknown_path_is_refused(self):
         status, _ = self.call({'body': 'hello'}, path='/other')
         self.assertEqual(status, 404)
@@ -218,6 +224,14 @@ class HttpPostTransportTest(unittest.TestCase):
                     'https://127.0.0.1/post'):
             with self.assertRaises(ValueError, msg=url):
                 HttpPostTransport(url, SECRET)
+
+    def test_transport_timeout_sits_between_the_poster_and_the_budget(self):
+        for budget in (1.0, 3.2, 4.0, 5.0, 30.0):
+            timeout = transport_timeout(budget)
+            self.assertLess(2.5, timeout, budget)
+            self.assertLess(timeout, max(budget, 4.0), budget)
+        self.assertEqual(transport_timeout(1.0), 3.2)
+        self.assertEqual(transport_timeout(5.0), 4.0)
 
     def test_secret_is_required(self):
         with self.assertRaises(ValueError):

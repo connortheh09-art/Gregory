@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 API = 'https://discord.com/api/v10/channels/%s/messages'
 MAX_BODY = 2000
 MIN_INTERVAL = 5.0
+POSTER_TIMEOUT = 2.5
 SECRET_HEADER = 'X-Poster-Secret'
 
 
@@ -54,7 +55,7 @@ def check_body(body):
     return body
 
 
-def post_message(channel, body, *, token, opener=urllib.request.urlopen, timeout=2.5):
+def post_message(channel, body, *, token, opener=urllib.request.urlopen, timeout=POSTER_TIMEOUT):
     """POST one message. Never sends a reference; mentions are always parsed empty."""
     check_body(body)
     payload = json.dumps({'content': body, 'allowed_mentions': {'parse': []}}).encode('utf8')
@@ -81,6 +82,7 @@ def post_message(channel, body, *, token, opener=urllib.request.urlopen, timeout
 
 def make_handler(config, limiter, poster=post_message):
     secret = config['secret']
+    secret_bytes = str(secret).encode('utf8', 'replace')
     channel = config['channel']
     token = config['token']
 
@@ -99,7 +101,8 @@ def make_handler(config, limiter, poster=post_message):
         def do_POST(self):
             if self.path != '/post':
                 return self._reply(404, dict(error='not found'))
-            if not hmac.compare_digest(self.headers.get(SECRET_HEADER, ''), secret):
+            got = self.headers.get(SECRET_HEADER, '').encode('utf8', 'replace')
+            if not hmac.compare_digest(got, secret_bytes):
                 return self._reply(403, dict(error='bad secret'))
             try:
                 length = int(self.headers.get('Content-Length') or 0)

@@ -870,7 +870,7 @@ class SupervisedLane:
                 self._queue_import(trace)
         if request['kind'] == 'chat' and (success or listened) and not request.get('inbox_voice_claim') and not request.get('game_attention'):
             with self.lock:
-                self.dialogue.append(dict(user=request['text'], reply=row['say'],
+                self.dialogue.append(dict(user=request['text'], reply=row['say'], scope='voice',
                     qualification='model selected listening; no speech' if row.get('voice_wait') else qualification))
 
 
@@ -916,14 +916,20 @@ def capture_decision(request,payload,answer):
 POST_SECONDS_DEFAULT=5.0
 
 def post_rows(dialogue):
-    """Recap rows for a summary post: owner voice turns, oldest first."""
+    """Recap rows for a summary post, oldest first, scope taken from the record.
+
+    The scope is tagged where the turn is written, never inferred from the text
+    later: an entry without a recognised scope is dropped rather than guessed.
+    """
     rows=[]
     for entry in dialogue or ():
         if not isinstance(entry,dict):continue
+        scope=entry.get('scope')
+        if scope not in ('voice','game','channel'):continue
         user=' '.join(str(entry.get('user') or '').split())
         reply=' '.join(str(entry.get('reply') or '').split())
-        if user:rows.append(dict(speaker='Connor',text=user,scope='voice'))
-        if reply:rows.append(dict(speaker='Gregory',text=reply,scope='voice'))
+        if user:rows.append(dict(speaker='Connor',text=user,scope=scope,owner=entry.get('owner') is True))
+        if reply:rows.append(dict(speaker='Gregory',text=reply,scope=scope))
     return rows
 
 def post_kinds_for(lane,request):

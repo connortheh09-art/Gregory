@@ -1801,14 +1801,15 @@ def _run_bridge(a, ap, capture_gate=None):
                 if not secret:
                     log('post: disabled, poster secret environment variable is empty')
                 else:
-                    from gregory_core.text_post import HttpPostTransport,PostDispatcher,PostExecutor
-                    transport=HttpPostTransport(post_endpoint,secret,timeout=min(seconds*0.8,4.0))
+                    from gregory_core.text_post import HttpPostTransport,PostDispatcher,PostExecutor,transport_timeout,MIN_POST_SECONDS
+                    budget=max(seconds,MIN_POST_SECONDS)
+                    transport=HttpPostTransport(post_endpoint,secret,timeout=transport_timeout(budget))
                     executor=PostExecutor(transport,channel='poster',
                         journal=lambda kind,row:log('post: '+kind+' '+str(row.get('error') or row.get('reason') or row.get('receipt') or '')))
                     supervised.post_executor=executor
-                    supervised.post_dispatcher=PostDispatcher(executor,seconds=seconds)
-                    supervised.post_seconds=seconds
-                    log('post: ready endpoint='+post_endpoint+' budget=%ss'%seconds)
+                    supervised.post_dispatcher=PostDispatcher(executor,seconds=budget)
+                    supervised.post_seconds=budget
+                    log('post: ready endpoint='+post_endpoint+' budget=%ss'%budget)
             if a.supervised_session:
                 from greg_supervised import CoreGameAuthority
                 game_authority=CoreGameAuthority(core,game_screen.buffer if game_screen else None)

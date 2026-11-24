@@ -93,28 +93,48 @@ if __name__ == '__main__':
     unittest.main()
 
 
-class PostRowsTest(unittest.TestCase):
-    """The summary source: owner voice turns only, oldest first."""
 
-    def test_both_sides_of_a_turn_become_rows(self):
-        rows = post_rows([dict(user='where are you', reply='north tower')])
-        self.assertEqual(rows, [dict(speaker='Connor', text='where are you', scope='voice'),
+class PostRowsTest(unittest.TestCase):
+    """The summary source: scope is tagged where the turn is written."""
+
+    def recorded(self, **overrides):
+        """The exact dict the lane appends for a chat turn."""
+        row = dict(user='where are you', reply='north tower', scope='voice',
+                   qualification=None)
+        row.update(overrides)
+        return row
+
+    def test_a_recorded_turn_becomes_two_rows(self):
+        rows = post_rows([self.recorded()])
+        self.assertEqual(rows, [dict(speaker='Connor', text='where are you', scope='voice', owner=False),
                                 dict(speaker='Gregory', text='north tower', scope='voice')])
 
+    def test_the_lane_tags_scope_where_it_writes(self):
+        import inspect
+        import greg_supervised
+        source = inspect.getsource(greg_supervised)
+        self.assertIn("reply=row['say'], scope='voice'", source)
+
+    def test_an_entry_without_a_scope_is_dropped_not_guessed(self):
+        self.assertEqual(post_rows([dict(user='hi', reply='hello')]), [])
+
+    def test_an_unknown_scope_is_dropped(self):
+        self.assertEqual(post_rows([self.recorded(scope='dm')]), [])
+
     def test_empty_reply_is_skipped(self):
-        rows = post_rows([dict(user='hello', reply='')])
+        rows = post_rows([self.recorded(reply='')])
         self.assertEqual([row['speaker'] for row in rows], ['Connor'])
 
     def test_non_mapping_entries_are_skipped(self):
         self.assertEqual(post_rows([None, 'x', 3]), [])
 
     def test_whitespace_is_collapsed(self):
-        rows = post_rows([dict(user='  two   words ', reply='')])
+        rows = post_rows([self.recorded(user='  two   words ', reply='')])
         self.assertEqual(rows[0]['text'], 'two words')
 
     def test_rows_survive_the_summary_allowlist(self):
         from gregory_core.text_post import summary_body
-        body = summary_body(post_rows([dict(user='go north', reply='moving')]))
+        body = summary_body(post_rows([self.recorded(user='go north', reply='moving')]))
         self.assertEqual(body, 'Connor: go north\nGregory: moving')
 
     def test_empty_dialogue_records_nothing(self):

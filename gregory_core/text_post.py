@@ -27,6 +27,8 @@ import urllib.request
 KINDS = ('summary', 'coordinates')
 NOTE_MAX = 80
 STALE_SECONDS = 10.0
+MIN_POST_SECONDS = 4.0
+POSTER_TIMEOUT = 2.5
 ROW_TEXT_MAX = 200
 SUMMARY_ROWS = 12
 
@@ -196,6 +198,19 @@ class ChannelTransport:
         message = await target.send(body, allowed_mentions=self.mentions_none,
                                     mention_author=False)
         return str(message.id)
+
+
+def transport_timeout(budget, *, poster_timeout=POSTER_TIMEOUT):
+    """Transport deadline that always sits between the poster's wait and the budget.
+
+    The budget is floored at MIN_POST_SECONDS, so `poster < transport < budget`
+    holds for every accepted `--post-seconds` instead of only for the default.
+    """
+    budget = max(float(budget), MIN_POST_SECONDS)
+    timeout = min(budget * 0.8, 4.0)
+    if not (poster_timeout < timeout < budget):
+        raise ValueError('post budget too small for the poster timeout')
+    return timeout
 
 
 class HttpPostTransport:
