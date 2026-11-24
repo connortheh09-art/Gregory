@@ -1545,6 +1545,9 @@ def main() -> int:
     ap.add_argument('--voice-config', default='', help='opt-in narrow Discord voice scope JSON; supervised only')
     ap.add_argument('--voice-port', type=int, default=0, help='loopback voice port; same local/remote port for SSH forward')
     ap.add_argument('--voice-receipt', default='', help='private path below Core root for local voice capability')
+    ap.add_argument('--post-endpoint', default='', help='loopback poster URL (http://127.0.0.1...); empty disables posting')
+    ap.add_argument('--post-seconds', type=float, default=5.0, help='post send budget; the transport timeout stays under it')
+    ap.add_argument('--post-secret-env', default='GREGORY_POSTER_SECRET', help='environment variable holding the poster shared secret')
     ap.add_argument('--inbox-config', default='', help='trusted sender/bot DM allowlist JSON; opt-in with voice')
     ap.add_argument('--inbox-receipt', default='', help='separate loopback-only scheduled intake capability')
     ap.add_argument('--supervised-seconds', type=float, default=1200)
@@ -1791,6 +1794,21 @@ def _run_bridge(a, ap, capture_gate=None):
                 vision_available=bool(game_screen or (a.vision_helper and a.vision_python)),game_tasks=game_tasks,
                 screen_source=game_screen.buffer if game_screen else None,turn_taking=getattr(a,'voice_turn_taking',False),harness=getattr(a,'core_harness',False))
             supervised.force_hold_seconds=getattr(a,'force_hold',15.0)
+            post_endpoint=getattr(a,'post_endpoint','') or ''
+            if post_endpoint:
+                secret=os.environ.get(getattr(a,'post_secret_env','GREGORY_POSTER_SECRET') or 'GREGORY_POSTER_SECRET','')
+                seconds=float(getattr(a,'post_seconds',5.0) or 5.0)
+                if not secret:
+                    log('post: disabled, poster secret environment variable is empty')
+                else:
+                    from gregory_core.text_post import HttpPostTransport,PostDispatcher,PostExecutor
+                    transport=HttpPostTransport(post_endpoint,secret,timeout=min(seconds*0.6,4.0))
+                    executor=PostExecutor(transport,channel='poster',
+                        journal=lambda kind,row:log('post: '+kind+' '+str(row.get('error') or row.get('reason') or row.get('receipt') or '')))
+                    supervised.post_executor=executor
+                    supervised.post_dispatcher=PostDispatcher(executor,seconds=seconds)
+                    supervised.post_seconds=seconds
+                    log('post: ready endpoint='+post_endpoint+' budget=%ss'%seconds)
             if a.supervised_session:
                 from greg_supervised import CoreGameAuthority
                 game_authority=CoreGameAuthority(core,game_screen.buffer if game_screen else None)

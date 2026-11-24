@@ -15,9 +15,13 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import inspect
+import json
 import math
+import os
 import queue
 import threading
+import urllib.error
+import urllib.request
 
 KINDS = ('summary', 'coordinates')
 NOTE_MAX = 80
@@ -191,6 +195,39 @@ class ChannelTransport:
         message = await target.send(body, allowed_mentions=self.mentions_none,
                                     mention_author=False)
         return str(message.id)
+
+
+class HttpPostTransport:
+    """Relays a post to the loopback poster. Synchronous, no gateway, no Core.
+
+    The channel argument is advisory: the poster owns the destination and
+    ignores it. `timeout` must stay under the lane's `send_seconds`, and a
+    refused connection is an ordinary failed post — the executor journals it.
+    """
+
+    def __init__(self, url, secret, *, timeout=4.0, opener=None, header='X-Poster-Secret'):
+        if not url or not str(url).startswith('http://127.0.0.1'):
+            raise ValueError('poster endpoint must be a loopback http://127.0.0.1 URL')
+        if not secret:
+            raise ValueError('poster secret required')
+        if not 0 < float(timeout) < 10:
+            raise ValueError('poster timeout must be under the send budget')
+        self.url = str(url)
+        self.secret = str(secret)
+        self.timeout = float(timeout)
+        self.header = header
+        self._opener = opener or urllib.request.urlopen
+
+    def send(self, channel, body):
+        payload = json.dumps(dict(body=body)).encode('utf8')
+        request = urllib.request.Request(self.url, data=payload, method='POST', headers={
+            'Content-Type': 'application/json', self.header: self.secret})
+        with self._opener(request, timeout=self.timeout) as response:
+            raw = response.read().decode('utf8')
+        try:
+            return json.loads(raw).get('message_id') or ''
+        except ValueError:
+            raise ValueError('poster returned non-JSON')
 
 
 class AsyncTransportAdapter:
