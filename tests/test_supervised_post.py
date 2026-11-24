@@ -213,3 +213,54 @@ class PostEventTest(unittest.TestCase):
 
     def test_refused_outcome_is_named(self):
         self.assertEqual(post_event(dict(state='refused', error='no_snapshot'))['kind'], 'post_refused')
+
+
+class PollHandoffTest(unittest.TestCase):
+    """poll() must carry the outcome, or the event never leaves the lane."""
+
+    class Future:
+        def __init__(self, answer):
+            self.answer = answer
+
+        def done(self):
+            return True
+
+        def result(self):
+            return self.answer
+
+    def lane(self, answer):
+        return SimpleNamespace(
+            force_pending=None, future=self.Future(answer),
+            request=dict(kind='chat', generation=1), generation=1,
+            ready=None, log=lambda *args: None)
+
+    def test_poll_copies_post_outcome_into_ready(self):
+        outcome = dict(state='sent', channel='c1', error='')
+        lane = self.lane(dict(say='hi', post_outcome=outcome))
+        SupervisedLane.poll(lane)
+        self.assertEqual(lane.ready['post_outcome'], outcome)
+
+    def test_poll_without_an_outcome_still_works(self):
+        lane = self.lane(dict(say='hi'))
+        SupervisedLane.poll(lane)
+        self.assertIsNone(lane.ready['post_outcome'])
+
+
+class WaitingWindowTest(unittest.TestCase):
+    """A finished but unspoken turn still holds the agenda."""
+
+    def lane(self, **state):
+        base = dict(queue=deque(), request=None, ready=None, lock=threading.Lock())
+        base.update(state)
+        return SimpleNamespace(**base)
+
+    def test_ready_voice_turn_counts_as_waiting(self):
+        lane = self.lane(ready=dict(request=dict(kind='chat', text='x', voice_metadata=dict(request_id='r1'))))
+        self.assertTrue(SupervisedLane.owner_turn_waiting(lane))
+
+    def test_ready_game_attention_turn_does_not_count(self):
+        lane = self.lane(ready=dict(request=dict(kind='chat', text='x', game_attention=True)))
+        self.assertFalse(SupervisedLane.owner_turn_waiting(lane))
+
+    def test_idle_lane_is_not_waiting(self):
+        self.assertFalse(SupervisedLane.owner_turn_waiting(self.lane()))

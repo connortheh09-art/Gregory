@@ -441,9 +441,12 @@ class SupervisedLane:
         with self.lock:return post_rows(list(self.dialogue),owner_name=getattr(self,'owner_name','Connor'))
 
     def owner_turn_waiting(self):
-        """A queued voice or owner-text turn outranks any agenda pick."""
+        """A queued, running, or finished-but-unspoken owner turn outranks the agenda."""
         with self.lock:rows=list(self.queue)
-        return next_turn_priority(rows+[getattr(self,'request',None)]) is not None
+        rows.append(getattr(self,'request',None))
+        ready=getattr(self,'ready',None)
+        if isinstance(ready,dict):rows.append(ready.get('request'))
+        return next_turn_priority(rows) is not None
 
     def voice_dialogue(self, request):
         """Heard input can survive barge-in; cancelled output/action never does.
@@ -790,7 +793,7 @@ class SupervisedLane:
                     self.ready = dict(request=request, say=answer['say'],voice_wait=answer.get('voice_wait',False),
                         memory_evidence=answer.get('memory_evidence',[]),
                         harness_finalized=answer.get('harness_finalized',False),harness_receipt=answer.get('harness_receipt'),
-                        task_outcome=answer.get('task_outcome'),
+                        task_outcome=answer.get('task_outcome'),post_outcome=answer.get('post_outcome'),
                         game_intent=answer.get('game_intent'),game_task_view=answer.get('game_task_view'),
                         screen_observations=answer.get('screen_observations',[]),activity_options=answer.get('activity_options',{}))
             except Exception as exc:
