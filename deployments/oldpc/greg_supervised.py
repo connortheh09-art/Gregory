@@ -440,6 +440,17 @@ class SupervisedLane:
         """Recap rows for a summary post: owner turns, oldest first."""
         with self.lock:return post_rows(list(self.dialogue),owner_name=getattr(self,'owner_name','Connor'))
 
+    def owner_spoke_after(self, at):
+        """True when an owner voice turn was admitted after the call at `at` began.
+
+        Both stamps are monotonic. This is the supervised-mode invalidation:
+        chat here never bumps intent.version, so context matching alone will not
+        discard an agenda result that an owner turn has already made stale.
+        """
+        stamp=getattr(self,'last_owner_voice',-float('inf'))
+        if callable(stamp):stamp=stamp()
+        return at < stamp
+
     def owner_turn_waiting(self):
         """A queued, running, or finished-but-unspoken owner turn outranks the agenda."""
         with self.lock:rows=list(self.queue)

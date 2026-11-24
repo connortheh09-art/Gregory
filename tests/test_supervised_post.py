@@ -347,3 +347,22 @@ class PostNoteTest(unittest.TestCase):
         lane = SimpleNamespace(post_executor=PostExecutor(SyncTransport(), channel='c1'),
                                post_rows=(), post_seconds=5.0)
         self.assertEqual(run_post(lane, dict(action='post', kind='summary'), post_state())['state'], 'sent')
+
+
+class OwnerPreemptionTest(unittest.TestCase):
+    """Supervised chat never bumps intent.version, so this stamp is the invalidator."""
+
+    def test_owner_voice_after_the_call_started_preempts_it(self):
+        lane = SimpleNamespace(last_owner_voice=105.0)
+        self.assertTrue(SupervisedLane.owner_spoke_after(lane, 100.0))
+
+    def test_owner_voice_before_the_call_does_not_preempt_it(self):
+        lane = SimpleNamespace(last_owner_voice=95.0)
+        self.assertFalse(SupervisedLane.owner_spoke_after(lane, 100.0))
+
+    def test_no_owner_voice_ever_is_not_preemption(self):
+        self.assertFalse(SupervisedLane.owner_spoke_after(SimpleNamespace(), 100.0))
+
+    def test_callable_stamp_is_supported(self):
+        lane = SimpleNamespace(last_owner_voice=lambda: 105.0)
+        self.assertTrue(SupervisedLane.owner_spoke_after(lane, 100.0))

@@ -2108,7 +2108,9 @@ def _run_bridge(a, ap, capture_gate=None):
                         # Agenda.accept revalidates map/session/epoch and live catalog
                         # IDs; local navigation plans from the CURRENT state. Keep
                         # the original 10s limit for state-dependent action replies.
-                        elif now - pending_at <= (max(10, a.model_timeout) if pending_kind == "agenda" else 10):
+                        elif (now - pending_at <= (max(10, a.model_timeout) if pending_kind == "agenda" else 10)
+                              and not (supervised is not None and pending_kind in ('agenda','goal')
+                                       and supervised.owner_spoke_after(pending_at))):
                             ready = result  # split reply/action once, below
                             ready_trace = pending_trace
                     if tracker is not None and pending_trace is not None:
