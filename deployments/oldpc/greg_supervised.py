@@ -982,16 +982,26 @@ def post_kinds_for(lane,request):
     from gregory_core.decision_contract import POST_KINDS
     return list(POST_KINDS)
 
-def post_note(lane,state,outcome):
+def post_world(lane,state):
+    """The world a post was sent from, captured before dispatch."""
+    authority=getattr(lane,'game_authority',None)
+    if authority is None or not hasattr(authority,'world_of'):return None
+    try:return authority.world_of(state)
+    except Exception:return None
+
+def post_note(lane,state,outcome,*,world=None):
     """Record a real post outcome where the next decision will read it.
 
     A pending submit is not a result: only sent/failed/refused are written.
-    `state` is captured at submit time because note() resets on a world change.
+    With `world`, the event is dropped unless that world is still current, so a
+    late callback cannot pull the authority back to the world it left.
     """
     authority=getattr(lane,'game_authority',None)
     if authority is None or (outcome or {}).get('state') in (None,'pending'):return
-    event=post_event(outcome)
-    try:authority.note(state,event.pop('kind'),**event)
+    event=post_event(outcome);kind=event.pop('kind')
+    try:
+        if world is not None and hasattr(authority,'note_if_world'):authority.note_if_world(world,kind,**event)
+        else:authority.note(state,kind,**event)
     except Exception:pass
 
 def run_post(lane,action,state):
@@ -1004,14 +1014,15 @@ def run_post(lane,action,state):
     rows=rows() if callable(rows) else (rows or ())
     kwargs=dict(snapshot=snapshot,snapshot_at=snapshot_at,now=time.time(),rows=rows)
     dispatcher=getattr(lane,'post_dispatcher',None)
+    world=post_world(lane,state)
     if dispatcher is not None:
-        return dispatcher.submit(action,on_done=lambda outcome:post_note(lane,state,outcome),**kwargs)
+        return dispatcher.submit(action,on_done=lambda outcome:post_note(lane,state,outcome,world=world),**kwargs)
     try:
         outcome=run_bounded(executor,action,seconds=float(getattr(lane,'post_seconds',POST_SECONDS_DEFAULT)),**kwargs)
     except Exception as error:
         outcome=dict(state='failed',error=type(error).__name__,body='',
                      channel=getattr(executor,'channel',''))
-    post_note(lane,state,outcome)
+    post_note(lane,state,outcome,world=world)
     return outcome
 
 def bounded_turn_prompt(prefix,question,live,evidence,dialogue,*,internal=False,task_view=None,decision_context=None):
@@ -1127,8 +1138,25 @@ class CoreGameAuthority:
                 self.model_active=False;self.gate.notify_all()
             self.log('CORE_TURN_TIMING '+json.dumps(dict(priority='background' if background else 'foreground',
                 queue_ms=round((started-queued)*1000,2),service_ms=round((finished-started)*1000,2),outcome=outcome)))
+    def world_of(self,state):
+        return tuple((state or {}).get(k) for k in ('map','bridgeSession','controlEpoch'))
+
+    def note_if_world(self,world,kind,**fields):
+        """Record only if we still stand in `world`; never resets the world.
+
+        A post can outlive the world it was sent from, and note() treats an old
+        state as a world change, which would drag the authority backwards.
+        """
+        with self.lock:
+            if tuple(world)!=self.world:return False
+            entry=dict(time=round(time.time(),3),kind=kind,**fields)
+            self.events.append(entry)
+            if kind=='choice':self.last_choice=entry
+            if kind.startswith('post_'):self.last_post=entry
+            return True
+
     def reset_world(self,state):
-        world=tuple(state.get(k) for k in ('map','bridgeSession','controlEpoch'))
+        world=self.world_of(state)
         if world!=self.world:
             self.world_started=self.started if self.world is None else time.time()
             self.world=world;self.events.clear();self.last_action=None;self.last_feedback=None;self.observations={};self.last_spawn=None;self.options={};self.options_at=-float('inf');self.last_choice=None;self.last_post=None;self.control=None

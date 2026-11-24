@@ -12,7 +12,8 @@ from urllib.error import URLError
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'deployments/oldpc')]
 
-from greg_supervised import (SupervisedLane, next_turn_priority, post_event,  # noqa: E402
+from greg_supervised import (CoreGameAuthority, SupervisedLane, next_turn_priority,  # noqa: E402
+                               post_event,
                                post_kinds_for, post_note, post_rows, run_post)
 from gregory_core.text_post import AsyncTransportAdapter, PostDispatcher, PostExecutor  # noqa: E402
 
@@ -366,3 +367,44 @@ class OwnerPreemptionTest(unittest.TestCase):
     def test_callable_stamp_is_supported(self):
         lane = SimpleNamespace(last_owner_voice=lambda: 105.0)
         self.assertTrue(SupervisedLane.owner_spoke_after(lane, 100.0))
+
+
+class WorldGuardTest(unittest.TestCase):
+    """A post can outlive its world; the result must not drag the authority back."""
+
+    def authority(self, world):
+        a = CoreGameAuthority.__new__(CoreGameAuthority)   # no Core needed for this path
+        a.lock = threading.Lock()
+        a.events = deque(maxlen=8)
+        a.world = world
+        a.last_choice = None
+        a.last_post = None
+        return a
+
+    def test_late_note_from_an_old_world_is_dropped(self):
+        a = self.authority(('m2', 1, 1))
+        self.assertFalse(a.note_if_world(('m1', 1, 1), 'post_sent', channel='c1', error=''))
+        self.assertEqual(a.world, ('m2', 1, 1))
+        self.assertEqual(list(a.events), [])
+        self.assertIsNone(a.last_post)
+
+    def test_the_current_world_still_records(self):
+        a = self.authority(('m1', 1, 1))
+        self.assertTrue(a.note_if_world(('m1', 1, 1), 'post_sent', channel='c1', error=''))
+        self.assertEqual(a.last_post['kind'], 'post_sent')
+
+    def test_dispatcher_result_after_a_world_change_is_dropped(self):
+        authority = self.authority(('m1', 1, 1))
+        dispatcher = PostDispatcher(PostExecutor(SyncTransport(), channel='c1'), seconds=2.0)
+        lane = SimpleNamespace(post_executor=dispatcher.executor, post_rows=(), post_seconds=5.0,
+                               game_authority=authority, post_dispatcher=dispatcher)
+        state = dict(map='m1', bridgeSession=1, controlEpoch=1, pos=[1, 2, 3], serverTime=time.time())
+        self.assertEqual(run_post(lane, dict(action='post', kind='summary'), state)['state'], 'pending')
+        authority.world = ('m2', 1, 1)          # the world moves while the post is in flight
+        deadline = time.monotonic() + 2
+        while not dispatcher._queue.empty() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        dispatcher.close()
+        self.assertEqual(authority.world, ('m2', 1, 1))
+        self.assertEqual([e for e in authority.events if str(e.get('kind', '')).startswith('post_')], [])
