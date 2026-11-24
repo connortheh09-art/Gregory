@@ -2,17 +2,19 @@
 import asyncio
 import sys
 import threading
+import time
 import unittest
 from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import URLError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'deployments/oldpc')]
 
 from greg_supervised import (SupervisedLane, next_turn_priority, post_event,  # noqa: E402
-                               post_kinds_for, post_rows, run_post)
-from gregory_core.text_post import AsyncTransportAdapter, PostExecutor  # noqa: E402
+                               post_kinds_for, post_note, post_rows, run_post)
+from gregory_core.text_post import AsyncTransportAdapter, PostDispatcher, PostExecutor  # noqa: E402
 
 LIVE = {'serverTime': 1000.0}
 
@@ -264,3 +266,84 @@ class WaitingWindowTest(unittest.TestCase):
 
     def test_idle_lane_is_not_waiting(self):
         self.assertFalse(SupervisedLane.owner_turn_waiting(self.lane()))
+
+
+class RecordingAuthority:
+    """Stands in for CoreGameAuthority: records what the lane told the next turn."""
+
+    def __init__(self, error=None):
+        self.calls = []
+        self.error = error
+
+    def note(self, state, kind, **fields):
+        if self.error:
+            raise self.error
+        self.calls.append((kind, fields))
+
+
+class SyncTransport:
+    def __init__(self, error=None):
+        self.error = error
+        self.calls = []
+
+    def send(self, channel, body):
+        if self.error:
+            raise self.error
+        self.calls.append((channel, body))
+        return 'm-1'
+
+
+def post_state():
+    return dict(pos=[1, 2, 3], serverTime=time.time())
+
+
+class PostNoteTest(unittest.TestCase):
+    """The real outcome reaches the next turn, not the 'pending' placeholder."""
+
+    def test_pending_is_not_recorded(self):
+        authority = RecordingAuthority()
+        lane = SimpleNamespace(game_authority=authority)
+        post_note(lane, post_state(), dict(state='pending', channel='c1'))
+        self.assertEqual(authority.calls, [])
+
+    def test_sync_path_records_post_sent(self):
+        authority = RecordingAuthority()
+        lane = SimpleNamespace(post_executor=PostExecutor(SyncTransport(), channel='c1'),
+                               post_rows=(), post_seconds=5.0, game_authority=authority)
+        outcome = run_post(lane, dict(action='post', kind='summary'), post_state())
+        self.assertEqual(outcome['state'], 'sent')
+        self.assertEqual(authority.calls, [('post_sent', dict(channel='c1', error=''))])
+
+    def test_sync_failure_records_post_failed(self):
+        authority = RecordingAuthority()
+        lane = SimpleNamespace(post_executor=PostExecutor(SyncTransport(URLError('refused')), channel='c1'),
+                               post_rows=(), post_seconds=5.0, game_authority=authority)
+        run_post(lane, dict(action='post', kind='summary'), post_state())
+        self.assertEqual(authority.calls[0][0], 'post_failed')
+        self.assertEqual(authority.calls[0][1]['error'], 'URLError')
+
+    def test_dispatcher_path_records_the_worker_result(self):
+        authority = RecordingAuthority()
+        dispatcher = PostDispatcher(PostExecutor(SyncTransport(), channel='c1'), seconds=2.0)
+        lane = SimpleNamespace(post_executor=dispatcher.executor, post_rows=(), post_seconds=5.0,
+                               game_authority=authority, post_dispatcher=dispatcher)
+        pending = run_post(lane, dict(action='post', kind='summary'), post_state())
+        self.assertEqual(pending['state'], 'pending')
+        self.assertEqual(authority.calls, [])
+        deadline = time.monotonic() + 3
+        while not authority.calls and time.monotonic() < deadline:
+            time.sleep(0.02)
+        dispatcher.close()
+        self.assertEqual(authority.calls, [('post_sent', dict(channel='c1', error=''))])
+
+    def test_a_broken_authority_does_not_break_the_turn(self):
+        lane = SimpleNamespace(post_executor=PostExecutor(SyncTransport(), channel='c1'),
+                               post_rows=(), post_seconds=5.0,
+                               game_authority=RecordingAuthority(error=RuntimeError('boom')))
+        outcome = run_post(lane, dict(action='post', kind='summary'), post_state())
+        self.assertEqual(outcome['state'], 'sent')
+
+    def test_no_authority_writes_nothing(self):
+        lane = SimpleNamespace(post_executor=PostExecutor(SyncTransport(), channel='c1'),
+                               post_rows=(), post_seconds=5.0)
+        self.assertEqual(run_post(lane, dict(action='post', kind='summary'), post_state())['state'], 'sent')

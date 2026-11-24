@@ -700,9 +700,6 @@ class SupervisedLane:
             post_outcome=None
             if (answer.get('intent') or {}).get('action')=='post':
                 post_outcome=run_post(self,answer['intent'],state)
-                if self.game_authority is not None:
-                    event=post_event(post_outcome)
-                    self.game_authority.note(state,event.pop('kind'),**event)
             current = self._probe(generation)
             if (current['stopped'] or identity != tuple(current.get(k) for k in
                     ('bridgeSession', 'controlEpoch', 'map')) or not current.get('enabled') or
@@ -974,6 +971,18 @@ def post_kinds_for(lane,request):
     from gregory_core.decision_contract import POST_KINDS
     return list(POST_KINDS)
 
+def post_note(lane,state,outcome):
+    """Record a real post outcome where the next decision will read it.
+
+    A pending submit is not a result: only sent/failed/refused are written.
+    `state` is captured at submit time because note() resets on a world change.
+    """
+    authority=getattr(lane,'game_authority',None)
+    if authority is None or (outcome or {}).get('state') in (None,'pending'):return
+    event=post_event(outcome)
+    try:authority.note(state,event.pop('kind'),**event)
+    except Exception:pass
+
 def run_post(lane,action,state):
     """Submit a post off the speech path. Snapshot comes from raw state."""
     executor=getattr(lane,'post_executor',None)
@@ -984,12 +993,15 @@ def run_post(lane,action,state):
     rows=rows() if callable(rows) else (rows or ())
     kwargs=dict(snapshot=snapshot,snapshot_at=snapshot_at,now=time.time(),rows=rows)
     dispatcher=getattr(lane,'post_dispatcher',None)
-    if dispatcher is not None:return dispatcher.submit(action,**kwargs)
+    if dispatcher is not None:
+        return dispatcher.submit(action,on_done=lambda outcome:post_note(lane,state,outcome),**kwargs)
     try:
-        return run_bounded(executor,action,seconds=float(getattr(lane,'post_seconds',POST_SECONDS_DEFAULT)),**kwargs)
+        outcome=run_bounded(executor,action,seconds=float(getattr(lane,'post_seconds',POST_SECONDS_DEFAULT)),**kwargs)
     except Exception as error:
-        return dict(state='failed',error=type(error).__name__,body='',
-                    channel=getattr(executor,'channel',''))
+        outcome=dict(state='failed',error=type(error).__name__,body='',
+                     channel=getattr(executor,'channel',''))
+    post_note(lane,state,outcome)
+    return outcome
 
 def bounded_turn_prompt(prefix,question,live,evidence,dialogue,*,internal=False,task_view=None,decision_context=None):
     """Keep executable context/current question whole; evict optional older dialogue first."""
@@ -1108,7 +1120,7 @@ class CoreGameAuthority:
         world=tuple(state.get(k) for k in ('map','bridgeSession','controlEpoch'))
         if world!=self.world:
             self.world_started=self.started if self.world is None else time.time()
-            self.world=world;self.events.clear();self.last_action=None;self.last_feedback=None;self.observations={};self.last_spawn=None;self.options={};self.options_at=-float('inf');self.last_choice=None;self.control=None
+            self.world=world;self.events.clear();self.last_action=None;self.last_feedback=None;self.observations={};self.last_spawn=None;self.options={};self.options_at=-float('inf');self.last_choice=None;self.last_post=None;self.control=None
         return world
     def note(self,state,kind,**fields):
         with self.lock:
@@ -1116,6 +1128,7 @@ class CoreGameAuthority:
             entry=dict(time=round(time.time(),3),kind=kind,**fields)
             self.events.append(entry)
             if kind=='choice':self.last_choice=entry
+            if kind.startswith('post_'):self.last_post=entry
     def action(self,state,action,published,seq):
         if action.get('action') in {'wait','say','gaze'}:return
         summary={k:action[k] for k in ('action','id','kind','target') if k in action}
@@ -1148,7 +1161,7 @@ class CoreGameAuthority:
         with self.lock:
             if tuple(state.get(k) for k in ('map','bridgeSession','controlEpoch'))!=self.world:return {}
             # Compact, complete records; no raw image, private inbox or full nav route.
-            return dict(recent=list(self.events)[-2:],last_spawn_request=getattr(self,'last_spawn',None),server_observations=getattr(self,'observations',{}),
+            return dict(recent=list(self.events)[-2:],last_post=getattr(self,'last_post',None),last_spawn_request=getattr(self,'last_spawn',None),server_observations=getattr(self,'observations',{}),
                 activity_options=dict(self.options,control=json.loads(json.dumps(self.control))) if self.control else self.options)
     def offer(self,state,catalog,landmarks,navigation_available,now,control=None):
         # Direct control (gmod_controller.GModControl.offer) changes every tick: results, seconds

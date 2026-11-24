@@ -329,22 +329,30 @@ class PostDispatcher:
         return dict(state='pending', body='', error='', channel=self.executor.channel,
                     kind=(action or {}).get('kind'))
 
-    def submit(self, action, **kwargs):
-        self._queue.put((action, kwargs))
+    def submit(self, action, *, on_done=None, **kwargs):
+        """Queue a post. `on_done` receives the real outcome from the worker."""
+        self._queue.put((action, kwargs, on_done))
         return self.pending_outcome(action)
 
     def _work(self):
         while not self._stopped.is_set():
             try:
-                action, kwargs = self._queue.get(timeout=0.2)
+                action, kwargs, on_done = self._queue.get(timeout=0.2)
             except queue.Empty:
                 continue
             try:
                 outcome = run_bounded(self.executor, action, seconds=self.seconds,
                                       loop=self.loop, **kwargs)
                 self.log(f"post {outcome.get('state')}: {outcome.get('error') or 'ok'}")
+                if on_done is not None:
+                    try: on_done(outcome)
+                    except Exception as error: self.log(f'post callback failed: {type(error).__name__}')
             except Exception as error:  # a dispatcher must not die on one bad post
                 self.log(f'post dispatch failed: {type(error).__name__}')
+                if on_done is not None:
+                    try: on_done(dict(state='failed', error=type(error).__name__, body='',
+                                      channel=getattr(self.executor, 'channel', '')))
+                    except Exception: pass
 
     def close(self, timeout=2.0):
         self._stopped.set()
