@@ -13,8 +13,11 @@ Contract (see references/DISCORD_TEXT_V1_DRAFT_2026-11-24.md):
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import inspect
 import math
+import queue
+import threading
 
 KINDS = ('summary', 'coordinates')
 NOTE_MAX = 80
@@ -158,6 +161,38 @@ def compose(action, *, snapshot=None, snapshot_at=None, now=0.0,
                          rows=rows, max_age=max_age)['body']
 
 
+class ChannelTransport:
+    """discord.py transport that can send with no reply reference.
+
+    The pilot's transport does `int(reply_to)` and `nonce=int(reply_to)`, so a
+    None reference raises TypeError before anything is sent. This one only
+    builds a reference and a nonce when it was given one, and always sends
+    with mentions disabled.
+    """
+
+    def __init__(self, client, *, guild_id=None, mentions_none=None):
+        if client is None or not hasattr(client, 'get_channel'):
+            raise ValueError('discord client required')
+        self.client = client
+        self.guild_id = guild_id
+        self.mentions_none = mentions_none
+
+    async def send(self, channel, body, *, reply_to=None, allowed_mentions=False):
+        if allowed_mentions:
+            raise ValueError('mentions forbidden')
+        target = self.client.get_channel(int(channel))
+        if target is None:
+            raise ConnectionError('allowlisted channel unavailable')
+        kwargs = dict(allowed_mentions=self.mentions_none, mention_author=False)
+        if reply_to is not None:
+            kwargs['reference'] = dict(message_id=int(reply_to), channel_id=int(channel),
+                                       guild_id=int(self.guild_id) if self.guild_id else None,
+                                       fail_if_not_exists=False)
+            kwargs['nonce'] = int(reply_to)
+        message = await target.send(body, **kwargs)
+        return str(message.id)
+
+
 class AsyncTransportAdapter:
     """Adapts the real Discord transport signature to `send(channel, body)`.
 
@@ -177,15 +212,88 @@ class AsyncTransportAdapter:
                                    allowed_mentions=False)
 
 
-def run_bounded(executor, action, *, seconds, **kwargs):
-    """`arun` under a hard deadline. A timeout is a failed post, never a raise."""
+def snapshot_from_state(state):
+    """Telemetry snapshot from the bridge's raw state, not from the model context.
+
+    `game_authority.context(state)` holds recent/observations only; position and
+    serverTime live on `state` itself.
+    """
+    state = state if isinstance(state, dict) else {}
+    position = state.get('pos')
+    if isinstance(position, dict):
+        position = [position.get(axis) for axis in ('x', 'y', 'z')]
+    if isinstance(position, (list, tuple)) and len(position) == 3:
+        snapshot = {'current_position': list(position)}
+    else:
+        snapshot = {}
+    return snapshot, state.get('serverTime')
+
+
+def run_bounded(executor, action, *, seconds, loop=None, **kwargs):
+    """`arun` under a hard deadline, on the caller's loop when given one.
+
+    discord.py's HTTP session belongs to `client.loop`; a fresh `asyncio.run`
+    would build a second loop and fail there, so callers pass it in.
+    """
+    coro = executor.arun(action, **kwargs)
+    if loop is not None:
+        future = asyncio.run_coroutine_threadsafe(coro, loop)
+        try:
+            return future.result(timeout=float(seconds))
+        except (concurrent.futures.TimeoutError, TimeoutError):
+            future.cancel()
+            return executor.mark_failed('Timeout')
+
     async def attempt():
-        return await asyncio.wait_for(executor.arun(action, **kwargs), timeout=float(seconds))
+        return await asyncio.wait_for(coro, timeout=float(seconds))
 
     try:
         return asyncio.run(attempt())
     except (asyncio.TimeoutError, TimeoutError):
         return executor.mark_failed('Timeout')
+
+
+class PostDispatcher:
+    """Sends posts off the speech path and reports outcomes through the journal.
+
+    `submit` returns immediately with a pending outcome; the worker journals
+    `post_sent` / `post_failed` later, which the lane surfaces on a later turn.
+    """
+
+    def __init__(self, executor, *, seconds=5.0, loop=None, log=None):
+        self.executor = executor
+        self.seconds = float(seconds)
+        self.loop = loop
+        self.log = log or (lambda message: None)
+        self._queue = queue.Queue()
+        self._worker = threading.Thread(target=self._work, name='post-dispatch', daemon=True)
+        self._stopped = threading.Event()
+        self._worker.start()
+
+    def pending_outcome(self, action):
+        return dict(state='pending', body='', error='', channel=self.executor.channel,
+                    kind=(action or {}).get('kind'))
+
+    def submit(self, action, **kwargs):
+        self._queue.put((action, kwargs))
+        return self.pending_outcome(action)
+
+    def _work(self):
+        while not self._stopped.is_set():
+            try:
+                action, kwargs = self._queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                outcome = run_bounded(self.executor, action, seconds=self.seconds,
+                                      loop=self.loop, **kwargs)
+                self.log(f"post {outcome.get('state')}: {outcome.get('error') or 'ok'}")
+            except Exception as error:  # a dispatcher must not die on one bad post
+                self.log(f'post dispatch failed: {type(error).__name__}')
+
+    def close(self, timeout=2.0):
+        self._stopped.set()
+        self._worker.join(timeout)
 
 
 class PostExecutor:

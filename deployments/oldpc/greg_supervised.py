@@ -687,7 +687,7 @@ class SupervisedLane:
                 voice_wait=True
             post_outcome=None
             if (answer.get('intent') or {}).get('action')=='post':
-                post_outcome=run_post(self,answer['intent'],live)
+                post_outcome=run_post(self,answer['intent'],state)
             current = self._probe(generation)
             if (current['stopped'] or identity != tuple(current.get(k) for k in
                     ('bridgeSession', 'controlEpoch', 'map')) or not current.get('enabled') or
@@ -920,16 +920,19 @@ def post_kinds_for(lane,request):
     from gregory_core.decision_contract import POST_KINDS
     return list(POST_KINDS)
 
-def run_post(lane,action,live):
-    """Bounded send, off the speech path. Returns an outcome; never raises."""
+def run_post(lane,action,state):
+    """Submit a post off the speech path. Snapshot comes from raw state."""
     executor=getattr(lane,'post_executor',None)
     if executor is None:return dict(state='refused',error='no_post_transport',body='',channel='')
+    from gregory_core.text_post import run_bounded,snapshot_from_state
+    snapshot,snapshot_at=snapshot_from_state(state)
     rows=getattr(lane,'post_rows',None)
     rows=rows() if callable(rows) else (rows or ())
+    kwargs=dict(snapshot=snapshot,snapshot_at=snapshot_at,now=time.time(),rows=rows)
+    dispatcher=getattr(lane,'post_dispatcher',None)
+    if dispatcher is not None:return dispatcher.submit(action,**kwargs)
     try:
-        from gregory_core.text_post import run_bounded
-        return run_bounded(executor,action,seconds=float(getattr(lane,'post_seconds',POST_SECONDS_DEFAULT)),
-            snapshot=live,snapshot_at=(live or {}).get('serverTime'),now=time.time(),rows=rows)
+        return run_bounded(executor,action,seconds=float(getattr(lane,'post_seconds',POST_SECONDS_DEFAULT)),**kwargs)
     except Exception as error:
         return dict(state='failed',error=type(error).__name__,body='',
                     channel=getattr(executor,'channel',''))
