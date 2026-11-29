@@ -4,8 +4,8 @@
 
 const { define } = require('./skills')
 const { countBag, bestPickaxe, mineOre, ORES } = require('./mine')
+const { isFuel, fuelIn } = require('./fuel')
 
-const FUEL = ['coal', 'charcoal', 'oak_planks', 'spruce_planks', 'birch_planks', 'oak_log', 'spruce_log']
 const FURNACE_BLOCKS = ['furnace', 'blast_furnace']
 const SMELT_FUEL_PER_ITEM = 1 // one coal smelts eight, but fuel math stays conservative
 
@@ -115,8 +115,7 @@ define('smelt', {
     const furnace = nearby(bot, FURNACE_BLOCKS, 4)
     if (!furnace) return { ok: false, reason: 'no_furnace_nearby' }
     const have = bag(bot)
-    if (!FUEL.some(name => (have[name] || 0) > 0)) return { ok: false, reason: 'no_fuel' }
-    const ore = ORES.iron && null // placeholder: input is decided by the caller's plan
+    if (!fuelIn(have)) return { ok: false, reason: 'no_fuel' }
     return { ok: true, furnace }
   },
   async run(bot, args, context = {}) {
@@ -135,7 +134,8 @@ define('smelt', {
     const furnace = await bot.openFurnace(furnaceBlock)
     try {
       await furnace.putInput(itemId(bot, inputName), null, args.count)
-      const fuelName = FUEL.find(name => (bag(bot)[name] || 0) > 0)
+      const fuelName = fuelIn(bag(bot))
+      if (!fuelName) return { status: 'failed', evidence: { verified: false, reason: 'no_fuel' } }
       await furnace.putFuel(itemId(bot, fuelName), null, SMELT_FUEL_PER_ITEM * args.count)
       const deadline = Date.now() + 45000
       while (Date.now() < deadline) {

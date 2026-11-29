@@ -63,6 +63,25 @@ test('an unverified arrival is downgraded, never reported as done', async () => 
   assert.strictEqual(outcome.status, 'unverified')
 })
 
+test('an unknown success status fails closed even when it claims verification', async () => {
+  define('invents_status', {
+    args: {},
+    check: async () => ({ ok: true }),
+    run: async () => ({ status: 'crafted', evidence: { verified: true } }),
+  })
+  const outcome = await invoke(fakeBot(), 'invents_status', {})
+  assert.strictEqual(outcome.status, 'failed')
+  assert.strictEqual(outcome.evidence.reason, 'unknown_status:crafted')
+})
+
+test('only known statuses pass through unchanged', () => {
+  const { SUCCESS_STATUSES, FAILURE_STATUSES } = require('../skills')
+  assert.deepStrictEqual([...SUCCESS_STATUSES], ['arrived'])
+  for (const status of ['failed', 'timed_out', 'cancelled', 'blocked', 'stuck', 'refused']) {
+    assert.ok(FAILURE_STATUSES.has(status))
+  }
+})
+
 test('a throwing skill is a failure with the reason attached', async () => {
   define('explodes', {
     args: {},
@@ -123,6 +142,33 @@ test('tossing never claims delivery', async () => {
   assert.strictEqual(outcome.status, 'arrived')
   assert.strictEqual(outcome.evidence.tossed, 3)
   assert.strictEqual(outcome.evidence.delivered, false)
+})
+
+test('smelting accepts any fuel the shared list knows', async () => {
+  const bot = fakeBot({
+    bag: [{ name: 'raw_iron', count: 1 }, { name: 'cherry_planks', count: 3 }],
+    furnace: bag => ({
+      putInput: async () => {},
+      putFuel: async () => {},
+      outputItem: () => ({ count: 1 }),
+      takeOutput: async () => { bag.push({ name: 'iron_ingot', count: 1 }) },
+      close: async () => {},
+    }),
+  })
+  bot.findBlock = () => ({ name: 'furnace' })
+  const outcome = await invoke(bot, 'smelt', { item: 'iron_ingot', count: 1 })
+  assert.strictEqual(outcome.status, 'arrived')
+  assert.strictEqual(outcome.evidence.verified, true)
+})
+
+test('the planner and the skill read the same fuel list', () => {
+  const plannerFuel = require('../prereq').isFuel
+  const skillFuel = require('../fuel').isFuel
+  assert.strictEqual(plannerFuel, skillFuel)
+  for (const name of ['coal', 'charcoal', 'coal_block', 'cherry_log', 'birch_planks']) {
+    assert.ok(plannerFuel(name), `${name} should be fuel`)
+  }
+  assert.ok(!plannerFuel('iron_ingot'))
 })
 
 test('inventory is a plain verified read', async () => {

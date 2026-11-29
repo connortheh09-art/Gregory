@@ -17,13 +17,9 @@ const SMELT = {
   charcoal: { from: 'oak_log' },
 }
 
-const FUEL_EXTRA = ['coal', 'charcoal', 'coal_block', 'stick', 'bamboo']
 const EASY_ORDER = ['cobblestone', 'stone', 'oak_planks', 'stick', 'iron_ingot', 'cobbled_deepslate']
 
-function isFuel(name) {
-  if (FUEL_EXTRA.includes(name)) return true
-  return /(_planks|_log|_wood|_stem|_hyphae)$/.test(name)
-}
+const { isFuel, fuelIn } = require('./fuel')
 
 function itemName(data, id) {
   const item = data.items[id]
@@ -90,8 +86,8 @@ function variantsFor(data, name) {
     .filter(variant => Object.keys(variant.counts).length > 0 && variant.tags.length === 0)
 }
 
-function fuelIn(have) {
-  return Object.keys(have).find(isFuel) || null
+function fuelInBag(have) {
+  return fuelIn(have)
 }
 
 /**
@@ -119,7 +115,7 @@ function planItem(data, name, have = {}, count = 1, opts = {}) {
   // Smelting is the honest path for furnace outputs, unless a recipe he can already complete
   // exists (storage blocks, nuggets) and no raw ore is in the bag.
   const useSmelt = !!smelt && (rawHave > 0 || !(best && best.gap === 0))
-  plan.fuel = fuelIn(have)
+  plan.fuel = fuelInBag(have)
 
   if (useSmelt) {
     plan.smelt = { from: smelt.from, have: rawHave }

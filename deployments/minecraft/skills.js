@@ -5,6 +5,11 @@
 
 const SKILLS = new Map()
 
+// Fail closed: only these statuses can claim success, only these can report failure, and
+// anything else is refused rather than passed through as if it meant something.
+const SUCCESS_STATUSES = new Set(['arrived'])
+const FAILURE_STATUSES = new Set(['failed', 'timed_out', 'cancelled', 'blocked', 'stuck', 'refused'])
+
 function define(id, spec) {
   if (!id || typeof id !== 'string') throw new Error('skill needs an id')
   if (typeof spec.check !== 'function' || typeof spec.run !== 'function') {
@@ -98,10 +103,18 @@ async function invoke(bot, id, args = {}, context = {}) {
   }
 
   const evidence = Object.assign({ verified: false }, outcome && outcome.evidence)
-  let status = (outcome && outcome.status) || 'failed'
-  // The anti-lying rule: a skill cannot declare an arrival it did not verify.
-  if (status === 'arrived' && evidence.verified !== true) status = 'unverified'
+  const reported = (outcome && outcome.status) || 'failed'
+  let status = reported
+  if (!FAILURE_STATUSES.has(reported) && !SUCCESS_STATUSES.has(reported)) {
+    // A status this dispatcher does not know must not reach the caller as good news.
+    status = 'failed'
+    evidence.reason = `unknown_status:${reported}`
+  } else if (SUCCESS_STATUSES.has(reported) && evidence.verified !== true) {
+    // The anti-lying rule: a skill cannot declare an arrival it did not verify.
+    status = 'unverified'
+    evidence.reason = evidence.reason || 'unverified'
+  }
   return { status, skill: id, durationMs: Date.now() - started, evidence }
 }
 
-module.exports = { define, invoke, list, describe, validate, withTimeout }
+module.exports = { define, invoke, list, describe, validate, withTimeout, SUCCESS_STATUSES, FAILURE_STATUSES }
