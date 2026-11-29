@@ -19,11 +19,16 @@ VERIFIED = ('arrived', 'jumped', 'looked')
 FAILED = ('failed', 'timed_out', 'interrupted', 'cancelled', 'no_model')
 DONE_PHRASES = ("i'm there", 'im there', 'i am there', 'made it', 'arrived',
                 'i finished', 'finished that', 'done with that', 'all set', 'completed that')
+STOP_PHRASES = ('i stopped', 'i have stopped', "i'm stopped", 'halted', 'standing still', 'holding still')
 _SPAN = 30_000_000
 
 
 class IdleRefused(ValueError):
     """Idle activity may not start while an owner request is in flight."""
+
+
+class StopUnconfirmed(ValueError):
+    """The executor could not confirm that movement actually stopped."""
 
 
 def _num(value, lo, hi, name):
@@ -205,6 +210,10 @@ class ActionGate:
         self.verified = False
         self.last = None
         self.discarded = 0
+        self.superseded = 0
+
+    def current(self):
+        return (self.active or {}).get('id')
 
     def owner_request(self, intent):
         self.count += 1
@@ -218,12 +227,29 @@ class ActionGate:
             raise IdleRefused('owner request in progress')
         return self.owner_request(intent)
 
-    def stop(self):
-        token = (self.active or {}).get('id')
-        if token is not None:
-            self.active = None
-            self.status, self.verified = 'stopped', False
+    def stop(self, executor):
+        """Ask the executor to stop, then believe only what it confirms.
+        A cancel that cannot be confirmed is not a stop."""
+        token = self.current()
+        if token is None:
+            return None
+        confirmed = bool(executor.cancel(token))
+        self.active = None
+        self.verified = False
+        self.status = 'stopped' if confirmed else 'stop_unconfirmed'
+        self.last = dict(token=token, status=self.status, evidence={})
         return token
+
+    def replace(self, executor, intent):
+        """Cancel the running action before starting a new one. Refuse to stack:
+        two live movements cannot be told apart by their results."""
+        previous = self.current()
+        if previous is not None:
+            if not executor.cancel(previous):
+                self.status = 'stuck'
+                raise StopUnconfirmed('previous action could not be cancelled')
+            self.superseded += 1
+        return self.owner_request(intent)
 
     def report(self, token, outcome):
         """Record what the executor actually observed. Returns True only when the result
@@ -248,17 +274,27 @@ class ActionGate:
         if not isinstance(line, str):
             raise ValueError('bounded line required')
         low = ' '.join(line.lower().split())
+        if any(phrase in low for phrase in STOP_PHRASES):
+            return self.status == 'stopped'
         claim = any(phrase in low for phrase in DONE_PHRASES)
         return (not claim) or self.verified
 
 
 def dispatch(gate, executor, intent, *, owner=True):
-    """Wire one decision to the executor. Stop cancels immediately, mid-path included."""
-    action = intent.get('action') if isinstance(intent, dict) else None
-    if action == 'stop':
-        token = gate.stop()
-        executor.cancel(token)
+    """Wire one decision to the executor. A new owner request cancels the previous one
+    first and refuses to start if that cancellation is unconfirmed; stop is immediate."""
+    if not isinstance(intent, dict) or intent.get('action') not in ACTIONS:
+        raise ValueError('bounded intent required')
+    if intent['action'] == 'follow' and not isinstance(intent.get('player'), str):
+        raise ValueError('follow requires a player')
+    if intent['action'] == 'goto' and not isinstance(intent.get('target'), str):
+        raise ValueError('goto requires a target')
+    if intent['action'] == 'stop':
+        return gate.stop(executor)
+    if not owner:
+        token = gate.idle_request(intent)
+        executor.start(intent, token)
         return token
-    token = gate.owner_request(intent) if owner else gate.idle_request(intent)
+    token = gate.replace(executor, intent)
     executor.start(intent, token)
     return token

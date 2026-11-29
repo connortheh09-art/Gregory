@@ -6,18 +6,25 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from gregory_core.decision_contract import SchemaViolation
 from gregory_core.minecraft import (ActionGate, IdleRefused, IntentView, MAX_SNAPSHOT,
-                                    dispatch, snapshot)
+                                    StopUnconfirmed, dispatch, snapshot)
 
 
 class FakeExecutor:
-    def __init__(self):
-        self.started, self.cancelled = [], []
+    """Cancel is a request, not a promise: the default confirms, and a test can make
+    it fail to prove that an unconfirmed cancel is not a stop."""
+
+    def __init__(self, cancel_ok=True):
+        self.started, self.cancelled, self.order = [], [], []
+        self.cancel_ok = cancel_ok
 
     def start(self, intent, token):
         self.started.append((token, intent))
+        self.order.append(('start', token))
 
     def cancel(self, token):
         self.cancelled.append(token)
+        self.order.append(('cancel', token))
+        return self.cancel_ok
 
 
 def state(**over):
@@ -102,16 +109,16 @@ class IntentViewTests(unittest.TestCase):
 
 class GateTests(unittest.TestCase):
     def test_idle_never_preempts_an_owner_request(self):
-        gate = ActionGate()
-        token = gate.owner_request(dict(action='follow', player='Connor'))
+        gate, executor = ActionGate(), FakeExecutor()
+        token = dispatch(gate, executor, dict(action='follow', player='Connor'), owner=False)
         with self.assertRaises(IdleRefused):
-            gate.idle_request(dict(action='jump'))
-        self.assertEqual(gate.active['id'], token)
+            dispatch(gate, executor, dict(action='jump'), owner=False)
+        self.assertEqual(gate.current(), token)
+        self.assertEqual(len(executor.started), 1)
 
-    def test_stop_mid_path_discards_a_late_result(self):
+    def test_stop_mid_path_cancels_and_discards_a_late_result(self):
         gate, executor = ActionGate(), FakeExecutor()
         token = dispatch(gate, executor, dict(action='goto', target='home'))
-        self.assertEqual(executor.started[0][0], token)
         dispatch(gate, executor, dict(action='stop'))
         self.assertEqual(executor.cancelled, [token])
         self.assertEqual(gate.status, 'stopped')
@@ -120,33 +127,60 @@ class GateTests(unittest.TestCase):
         self.assertFalse(gate.verified)
         self.assertFalse(gate.may_say("I'm there."))
 
+    def test_unconfirmed_cancel_is_not_a_stop(self):
+        gate, executor = ActionGate(), FakeExecutor(cancel_ok=False)
+        dispatch(gate, executor, dict(action='goto', target='home'))
+        dispatch(gate, executor, dict(action='stop'))
+        self.assertEqual(gate.status, 'stop_unconfirmed')
+        self.assertFalse(gate.may_say('I stopped.'))
+        self.assertTrue(gate.may_say('Still walking, hang on.'))
+
+    def test_replacement_cancels_the_previous_action_first(self):
+        gate, executor = ActionGate(), FakeExecutor()
+        first = dispatch(gate, executor, dict(action='follow', player='Connor'))
+        second = dispatch(gate, executor, dict(action='goto', target='home'))
+        self.assertEqual(executor.order, [('start', first), ('cancel', first), ('start', second)])
+        self.assertEqual(gate.superseded, 1)
+        self.assertEqual(gate.current(), second)
+        self.assertFalse(gate.report(first, dict(status='arrived')))
+        self.assertTrue(gate.report(second, dict(status='arrived')))
+
+    def test_replacement_is_refused_when_the_old_movement_will_not_die(self):
+        gate, executor = ActionGate(), FakeExecutor(cancel_ok=False)
+        dispatch(gate, executor, dict(action='follow', player='Connor'))
+        with self.assertRaises(StopUnconfirmed):
+            dispatch(gate, executor, dict(action='goto', target='home'))
+        self.assertEqual(gate.status, 'stuck')
+        self.assertEqual(len(executor.started), 1)  # nothing stacked on a live movement
+        self.assertFalse(gate.may_say('I stopped.'))
+
     def test_done_claim_requires_verified_outcome(self):
-        gate = ActionGate()
-        token = gate.owner_request(dict(action='goto', target='home'))
+        gate, executor = ActionGate(), FakeExecutor()
+        token = dispatch(gate, executor, dict(action='goto', target='home'))
         self.assertFalse(gate.may_say('Made it, standing by the door.'))
         self.assertTrue(gate.may_say('On my way over.'))
         self.assertTrue(gate.report(token, dict(status='arrived', evidence={'distance': 0.4})))
         self.assertTrue(gate.may_say('Made it, standing by the door.'))
 
     def test_failure_blocks_the_claim(self):
-        gate = ActionGate()
-        token = gate.owner_request(dict(action='jump'))
+        gate, executor = ActionGate(), FakeExecutor()
+        token = dispatch(gate, executor, dict(action='jump'))
         self.assertFalse(gate.report(token, dict(status='timed_out')))
         self.assertEqual(gate.status, 'timed_out')
         self.assertFalse(gate.may_say('All set.'))
 
-    def test_superseded_token_cannot_report(self):
-        gate = ActionGate()
-        first = gate.owner_request(dict(action='follow', player='Connor'))
-        second = gate.owner_request(dict(action='goto', target='home'))
-        self.assertFalse(gate.report(first, dict(status='arrived')))
-        self.assertEqual(gate.discarded, 1)
-        self.assertTrue(gate.report(second, dict(status='arrived')))
-
     def test_stop_with_nothing_running_is_a_no_op(self):
         gate, executor = ActionGate(), FakeExecutor()
         self.assertIsNone(dispatch(gate, executor, dict(action='stop')))
-        self.assertEqual(executor.cancelled, [None])
+        self.assertEqual(executor.cancelled, [])
+        self.assertEqual(executor.started, [])
+
+    def test_dispatch_rejects_an_invented_action(self):
+        gate, executor = ActionGate(), FakeExecutor()
+        for bad in (dict(action='fly'), dict(action='follow'), {}, None):
+            with self.assertRaises(ValueError):
+                dispatch(gate, executor, bad)
+        self.assertEqual(executor.started, [])
 
 
 if __name__ == '__main__':

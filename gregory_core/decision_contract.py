@@ -43,7 +43,7 @@ def envelope(intents,memory_ids=()):
     return obj(dict(intent=dict(anyOf=intents),say=dict(type='string',minLength=1,maxLength=1200),
                     used_memory_ids=dict(type='array',items=item,maxItems=min(3,len(memory_ids)))))
 
-def _persona_kwargs(method, purpose, surface, world):
+def _persona_kwargs(method, purpose, surface, world, world_name=None):
     """Only pass persona/call-type kwargs to providers that accept them."""
     import inspect
     try:
@@ -52,19 +52,22 @@ def _persona_kwargs(method, purpose, surface, world):
         return {}
     if 'purpose' not in params:
         return {}
-    return dict(purpose=purpose, surface=surface, world=world)
+    kw = dict(purpose=purpose, surface=surface, world=world)
+    if 'world_name' in params:
+        kw['world_name'] = world_name
+    return kw
 
 
-def generate(provider,profile,prompt,*,images=None,response_schema=None,purpose=None,surface=None,world=False):
+def generate(provider,profile,prompt,*,images=None,response_schema=None,purpose=None,surface=None,world=False,world_name=None):
     if response_schema is not None:
         method=getattr(provider,'generate_constrained',None)
         if method is None:raise SchemaViolation('provider lacks constrained decision support')
         result=method(profile,prompt,images=images,response_schema=response_schema,
-                      **_persona_kwargs(method,purpose,surface,world))
+                      **_persona_kwargs(method,purpose,surface,world,world_name))
         validate(result,response_schema)
         return result
     method=provider.generate
-    kw=_persona_kwargs(method,purpose,surface,world)
+    kw=_persona_kwargs(method,purpose,surface,world,world_name)
     return method(profile,prompt,images=images,**kw) if images else method(profile,prompt,**kw)
 
 def without_inspection(schema):
