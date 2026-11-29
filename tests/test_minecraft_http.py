@@ -75,40 +75,48 @@ class ExecutorTest(unittest.TestCase):
 
 class PumpTest(unittest.TestCase):
     def test_a_verified_outcome_completes_the_gate(self):
+        gate = ActionGate(clock=lambda: 0.0, epoch='b1')
+        token = gate.owner_request({'action': 'jump'})
         client, _ = executor([(200, {'ok': True, 'events': [
-            {'id': 1, 'token': 9, 'status': 'arrived', 'evidence': {'distance': 0.4}}]})])
-        gate = ActionGate(clock=lambda: 0.0)
-        gate.owner_request({'action': 'jump'})
-        gate.active['id'] = 9
+            {'id': 1, 'token': token, 'status': 'arrived', 'evidence': {'distance': 0.4}}]})])
         reported = client.pump(gate)
-        self.assertEqual(reported, [(9, True)])
+        self.assertEqual(reported, [(token, True)])
         self.assertTrue(gate.verified)
         self.assertEqual(gate.status, 'done')
         self.assertEqual(gate.last['evidence'], {'distance': 0.4})
 
     def test_a_stale_token_is_discarded(self):
-        client, _ = executor([(200, {'ok': True, 'events': [
-            {'id': 2, 'token': 1, 'status': 'arrived', 'evidence': {}}]})])
-        gate = ActionGate(clock=lambda: 0.0)
+        gate = ActionGate(clock=lambda: 0.0, epoch='b1')
+        stale = gate.owner_request({'action': 'jump'})
         gate.owner_request({'action': 'jump'})
-        gate.active['id'] = 99  # a newer request owns the gate now
-        self.assertEqual(client.pump(gate), [(1, False)])
+        client, _ = executor([(200, {'ok': True, 'events': [
+            {'id': 2, 'token': stale, 'status': 'arrived', 'evidence': {}}]})])
+        self.assertEqual(client.pump(gate), [(stale, False)])
         self.assertFalse(gate.verified)
         self.assertEqual(gate.discarded, 1)
 
     def test_an_unknown_status_is_dropped_and_costs_nothing(self):
+        gate = ActionGate(clock=lambda: 0.0, epoch='b1')
+        token = gate.owner_request({'action': 'jump'})
         client, _ = executor([(200, {'ok': True, 'events': [
-            {'id': 3, 'token': 9, 'status': 'vibed', 'evidence': {}}]})])
-        gate = ActionGate(clock=lambda: 0.0)
-        gate.owner_request({'action': 'jump'})
-        gate.active['id'] = 9
+            {'id': 3, 'token': token, 'status': 'vibed', 'evidence': {}}]})])
         self.assertEqual(client.pump(gate), [])
         self.assertFalse(gate.verified)
         self.assertIsNotNone(gate.active)
 
+    def test_an_outcome_from_another_core_run_is_dropped(self):
+        gate = ActionGate(clock=lambda: 0.0, epoch='b2')
+        token = gate.owner_request({'action': 'jump'})
+        client, _ = executor([(200, {'ok': True, 'events': [
+            {'id': 4, 'token': 'b1:1', 'status': 'arrived', 'evidence': {}},
+            {'id': 5, 'token': token, 'status': 'jumped', 'evidence': {}}]})])
+        reported = client.pump(gate)
+        self.assertEqual(reported, [(token, True)])
+        self.assertEqual(gate.status, 'done')
+
     def test_since_advances_so_events_are_not_replayed(self):
         client, transport = executor([
-            (200, {'ok': True, 'events': [{'id': 4, 'token': 9, 'status': 'failed', 'evidence': {}}]}),
+            (200, {'ok': True, 'events': [{'id': 4, 'token': 'x:1', 'status': 'failed', 'evidence': {}}]}),
             (200, {'ok': True, 'events': []}),
         ])
         client.outcomes()
@@ -123,6 +131,17 @@ class EpochTest(unittest.TestCase):
         self.assertEqual(gate.owner_request({'action': 'jump'}), 'bootA:1')
         self.assertEqual(gate.current(), 'bootA:1')
 
+    def test_an_epoch_is_generated_even_when_the_caller_forgets(self):
+        first, second = ActionGate(clock=lambda: 0.0), ActionGate(clock=lambda: 0.0)
+        one = first.owner_request({'action': 'jump'})
+        two = second.owner_request({'action': 'jump'})
+        # Plain int tokens are gone: a forgotten epoch can no longer reintroduce the
+        # restart collision, and two runs never share a token.
+        self.assertIsInstance(one, str)
+        self.assertIn(':', one)
+        self.assertNotEqual(one, two)
+        self.assertTrue(one.endswith(':1') and two.endswith(':1'))
+
     def test_a_restart_cannot_accept_the_previous_run_token(self):
         old = ActionGate(clock=lambda: 0.0, epoch='bootA')
         old.owner_request({'action': 'jump'})
@@ -134,58 +153,65 @@ class EpochTest(unittest.TestCase):
 
 
 class BootTest(unittest.TestCase):
-    def test_the_first_reply_skips_the_existing_backlog(self):
-        client, transport = executor([
-            (200, {'ok': True, 'boot': 'b1', 'state': {}}),
-            (200, {'ok': True, 'boot': 'b1', 'events': [{'id': 5}, {'id': 9}]}),
-            (200, {'ok': True, 'boot': 'b1', 'events': []}),
-        ])
+    def test_a_first_reply_starts_the_mark_at_zero(self):
+        client, _ = executor([(200, {'ok': True, 'boot': 'b1', 'state': {}})])
         client.state()
         self.assertEqual(client.boot, 'b1')
-        self.assertEqual(client.last_event, 9)
-        client.outcomes()
-        self.assertEqual([c[1] for c in transport.calls], ['/state', '/outcomes?since=0', '/outcomes?since=9'])
+        self.assertEqual(client.last_event, 0)
+        self.assertTrue(client.restarted)
 
-    def test_a_body_restart_resets_the_high_water_mark(self):
+    def test_a_body_restart_resets_the_mark(self):
         client, transport = executor([
             (200, {'ok': True, 'boot': 'b1', 'state': {}}),
-            (200, {'ok': True, 'boot': 'b1', 'events': [{'id': 40}]}),
             (200, {'ok': True, 'boot': 'b2', 'state': {}}),
-            (200, {'ok': True, 'boot': 'b2', 'events': [{'id': 1}]}),
-            (200, {'ok': True, 'boot': 'b2', 'events': [{'id': 2}]}),
         ])
         client.state()
-        self.assertEqual(client.last_event, 40)
+        client.last_event = 40
         client.state()
         self.assertEqual(client.boot, 'b2')
-        self.assertEqual(client.last_event, 1)
-        client.outcomes()
-        self.assertEqual(transport.calls[-1][1], '/outcomes?since=1')
+        self.assertEqual(client.last_event, 0)
+
+    def test_an_outcome_recorded_before_the_new_boot_is_seen_is_not_swallowed(self):
+        gate = ActionGate(clock=lambda: 0.0, epoch='c1')
+        token = gate.owner_request({'action': 'jump'})
+        client, _ = executor([(200, {'ok': True, 'boot': 'newbody', 'events': [
+            {'id': 1, 'token': token, 'status': 'jumped', 'evidence': {}}]})])
+        reported = client.pump(gate)
+        # The action finished before we noticed the restart: its outcome wins.
+        self.assertEqual(reported, [(token, True)])
+        self.assertTrue(gate.verified)
+
+    def test_a_restart_that_killed_the_action_reports_it_failed(self):
+        gate = ActionGate(clock=lambda: 0.0, epoch='c1')
+        token = gate.owner_request({'action': 'goto'})
+        client, _ = executor([(200, {'ok': True, 'boot': 'newbody', 'events': []})])
+        self.assertEqual(client.pump(gate), [(token, False)])
+        self.assertEqual(gate.status, 'failed')
+        self.assertEqual(gate.last['evidence']['reason'], 'executor_restarted')
+        self.assertFalse(gate.verified)
 
 
 class GateIntegrationTest(unittest.TestCase):
     def test_stop_is_believed_only_when_the_body_confirms(self):
-        client, _ = executor([(200, {'ok': True, 'outcome': {'token': 3, 'status': 'cancelled'}})])
-        gate = ActionGate(clock=lambda: 0.0)
-        gate.owner_request({'action': 'goto'})
-        gate.active['id'] = 3
+        gate = ActionGate(clock=lambda: 0.0, epoch='b1')
+        token = gate.owner_request({'action': 'goto'})
+        client, _ = executor([(200, {'ok': True, 'outcome': {'token': token, 'status': 'cancelled'}})])
         gate.stop(client)
         self.assertEqual(gate.status, 'stopped')
 
     def test_an_unconfirmed_stop_is_reported_as_unconfirmed(self):
-        client, _ = executor([(200, {'ok': True, 'outcome': {'token': 8, 'status': 'failed'}})])
-        gate = ActionGate(clock=lambda: 0.0)
+        gate = ActionGate(clock=lambda: 0.0, epoch='b1')
         gate.owner_request({'action': 'goto'})
-        gate.active['id'] = 3
+        client, _ = executor([(200, {'ok': True, 'outcome': {'token': 'other:1', 'status': 'cancelled'}})])
         gate.stop(client)
         self.assertEqual(gate.status, 'stop_unconfirmed')
         self.assertFalse(gate.verified)
 
     def test_a_done_claim_is_blocked_until_verified(self):
-        gate = ActionGate(clock=lambda: 0.0)
-        gate.owner_request({'action': 'goto'})
+        gate = ActionGate(clock=lambda: 0.0, epoch='b1')
+        token = gate.owner_request({'action': 'goto'})
         self.assertFalse(gate.may_say("I'm there"))
-        gate.report(1, {'status': 'arrived', 'evidence': {}})
+        gate.report(token, {'status': 'arrived', 'evidence': {}})
         self.assertTrue(gate.may_say("I'm there"))
 
 

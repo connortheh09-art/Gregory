@@ -68,28 +68,20 @@ class HttpExecutor:
         self.timeout = timeout
         self.transport = transport or self._urllib
         self.boot = None
+        self.restarted = False
         self.last_event = 0
-
-    def _skip_backlog(self):
-        """Adopt the body's current high-water mark without replaying it.
-
-        A restarted body hands out low event ids again; a restarted Core hands out low
-        tokens again. Either way the old backlog is not evidence about this run.
-        """
-        status, value = self.transport('GET', '/outcomes?since=0', None)
-        if status != 200 or not isinstance(value, dict):
-            return
-        ids = [e['id'] for e in (value.get('events') or [])
-               if isinstance(e, dict) and isinstance(e.get('id'), int)]
-        self.last_event = max(ids) if ids else 0
 
     def _note_boot(self, value):
         boot = value.get('boot') if isinstance(value, dict) else None
         if not isinstance(boot, str) or not boot:
             return
         if self.boot is None or boot != self.boot:
+            # A new body only has new events, so the old high-water mark is meaningless.
+            # Resetting beats a cutoff: an instant outcome (jump, look) can already be in
+            # the backlog when the new boot is first seen, and skipping by id would drop it.
             self.boot = boot
-            self._skip_backlog()
+            self.last_event = 0
+            self.restarted = True
 
     def _urllib(self, method, path, payload):
         data = None if payload is None else json.dumps(payload).encode('utf-8')
@@ -136,18 +128,40 @@ class HttpExecutor:
         return outcome.get('token') == token and outcome.get('status') in ('cancelled', 'stopped')
 
     def pump(self, gate):
-        """Feed every new outcome to the gate. Reports (token, accepted) pairs."""
+        """Feed every new outcome from this Core run to the gate.
+
+        Events from a previous epoch are dropped, and a body restart reports the action the
+        restart killed as failed — the gate would otherwise wait forever on a token whose
+        executor no longer exists.
+        """
+        events = self.outcomes()
         reported = []
-        for event in self.outcomes():
+        if self.restarted:
+            self.restarted = False
+            token = gate.current()
+            # An action that finished while we were reconnecting still has its outcome in
+            # this batch. Only declare the restart killed it when nothing came back.
+            present = any(isinstance(event, dict) and event.get('token') == token for event in events)
+            if token is not None and not present:
+                try:
+                    gate.report(token, {'status': 'failed', 'evidence': {'reason': 'executor_restarted'}})
+                    reported.append((token, False))
+                except ValueError:
+                    pass
+        epoch = getattr(gate, 'epoch', None)
+        for event in events:
             if not isinstance(event, dict):
                 continue
+            token = event.get('token')
+            if epoch and not (isinstance(token, str) and token.startswith(epoch + ':')):
+                continue  # an outcome from an earlier Core run
             outcome = {
                 'status': event.get('status'),
                 'evidence': event.get('evidence') if isinstance(event.get('evidence'), dict) else {},
             }
             try:
-                accepted = gate.report(event.get('token'), outcome)
+                accepted = gate.report(token, outcome)
             except ValueError:
                 continue  # unbounded status: dropped, never promoted
-            reported.append((event.get('token'), bool(accepted)))
+            reported.append((token, bool(accepted)))
         return reported
