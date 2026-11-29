@@ -88,6 +88,52 @@ class RecipeTurnTests(unittest.TestCase):
                 core.call('stop')
                 core.thread.join(3)
 
+    def test_public_skills_round_trip_against_fresh_inventory_and_receipts(self):
+        actions = [
+            {'action': 'collect_block', 'block': 'oak_log'},
+            {'action': 'craft', 'item': 'oak_planks', 'count': 4},
+            {'action': 'craft', 'item': 'crafting_table', 'count': 1},
+        ]
+        events, sent = [], []
+        inventory = []
+
+        def body(method, path, payload):
+            reply = dict(ok=True, boot='body')
+            if path == '/state':
+                reply.update(state=dict(STATE, inventory=inventory.copy()), skills=['collect_block', 'craft'])
+            elif path.startswith('/outcomes'):
+                since = int(path.rsplit('=', 1)[1])
+                reply['events'] = [event for event in events if event['id'] > since]
+            elif path == '/act':
+                wire = payload['intent']
+                sent.append(wire)
+                args = wire['args']
+                item = args.get('item', args.get('block'))
+                count = args.get('count', 1)
+                inventory[:] = [dict(name=item, count=count)]
+                events.append(dict(id=len(sent), token=payload['token'], skill=wire['skill'],
+                                   status='arrived', evidence=dict(verified=len(sent) < 3)))
+            return 200, reply
+
+        provider = Provider(*actions)
+        executor = HttpExecutor('http://localhost', 'test-credential-123', transport=body)
+        gate = ActionGate(epoch='core')
+        with TemporaryDirectory() as root:
+            core = Core(Path(root) / 'core', provider=provider).start()
+            try:
+                for verified in (True, True, False):
+                    result = executor.owner_turn(core, gate, 'Make a crafting table.')
+                    self.assertEqual(result['say'], '')
+                    self.assertFalse(gate.verified)
+                    self.assertEqual(executor.pump(gate), [(result['token'], verified)])
+                self.assertEqual([wire['skill'] for wire in sent], ['collect_block', 'craft', 'craft'])
+                self.assertIn('oak_log', provider.requests[1][0])
+                self.assertIn('oak_planks', provider.requests[2][0])
+                self.assertEqual(gate.status, 'failed')
+            finally:
+                core.call('stop')
+                core.thread.join(3)
+
     def test_stop_invalidates_a_model_reply_before_it_can_dispatch(self):
         thinking, release = Event(), Event()
         calls = []

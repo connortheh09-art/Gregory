@@ -5,6 +5,7 @@
 
 const http = require('node:http')
 const crypto = require('node:crypto')
+const { recipeFacts } = require('./recipes')
 const { invoke, list, moves: skillMoves } = require('./skills')
 
 const MAX_BODY = 64 * 1024
@@ -121,6 +122,12 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
     if (!authorised(req)) return reply(res, 401, { ok: false, error: 'unauthorised' })
 
     try {
+      if (req.method === 'GET' && url.pathname === '/recipe') {
+        const facts = recipeFacts(runner.bot, url.searchParams.get('item'),
+          Number(url.searchParams.get('count') ?? 1))
+        const available = facts.status !== 'unavailable'
+        return reply(res, available ? 200 : 503, { ok: available, facts })
+      }
       if (req.method === 'GET' && url.pathname === '/state') {
         return reply(res, 200, { ok: true, state: stateOf(), action: runner.current() })
       }

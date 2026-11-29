@@ -13,7 +13,7 @@ from threading import RLock
 import urllib.error
 import urllib.request
 
-from gregory_core.minecraft import decide, dispatch
+from gregory_core.minecraft import PUBLIC_SKILLS, decide, dispatch
 
 
 class ExecutorRefused(RuntimeError):
@@ -51,6 +51,9 @@ def to_body(intent, token):
             wire['range'] = intent['range']
     elif action == 'look':
         wire['point'] = _position(intent.get('point'))
+    elif action in PUBLIC_SKILLS:
+        fields = ('block',) if action == 'collect_block' else ('item', 'count')
+        wire = {'skill': action, 'args': {field: intent[field] for field in fields}}
     elif action == 'jump':
         pass
     else:
@@ -133,7 +136,9 @@ class HttpExecutor:
             self.pump(gate)
             if self.boot != boot:
                 raise ExecutorRefused('body changed before decision')
-        answer = decide(core, question, observed['state'], recipe_lookup=recipe_lookup)
+        advertised = observed.get('skills', ())
+        skills = tuple(skill for skill in PUBLIC_SKILLS if isinstance(advertised, list) and skill in advertised)
+        answer = decide(core, question, observed['state'], recipe_lookup=recipe_lookup, skills=skills)
         with self._turn_lock:
             if generation != self._stop_generation:
                 raise ExecutorRefused('turn invalidated by stop')
@@ -217,9 +222,11 @@ class HttpExecutor:
             if epoch and not (isinstance(token, str) and token.startswith(epoch + ':')):
                 continue  # an outcome from an earlier Core run
             outcome = {
-                'status': event.get('status'),
+                'status': 'failed' if event.get('status') == 'unverified' else event.get('status'),
                 'evidence': event.get('evidence') if isinstance(event.get('evidence'), dict) else {},
             }
+            if event.get('skill') and outcome['evidence'].get('verified') is not True and outcome['status'] == 'arrived':
+                outcome['status'] = 'failed'
             try:
                 accepted = gate.report(token, outcome)
             except ValueError:

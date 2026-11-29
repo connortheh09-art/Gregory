@@ -18,7 +18,8 @@ MAX_SNAPSHOT = 1400
 MAX_INVENTORY_ROWS = 8
 MAX_PLAYERS = 6
 MAX_HOSTILES = 4
-ACTIONS = ('follow', 'goto', 'stop', 'jump', 'look')
+PUBLIC_SKILLS = ('collect_block', 'craft')
+ACTIONS = ('follow', 'goto', 'stop', 'jump', 'look') + PUBLIC_SKILLS
 VERIFIED = ('arrived', 'jumped', 'looked')
 FAILED = ('failed', 'timed_out', 'interrupted', 'cancelled', 'no_model')
 DONE_PHRASES = ("i'm there", 'im there', 'i am there', 'made it', 'arrived',
@@ -169,7 +170,7 @@ class IntentView:
                 row['id'] = label
         self.action = self.view.get('action') or {}
 
-    def schema(self, *, memory_ids=(), recipe_lookup=False):
+    def schema(self, *, memory_ids=(), recipe_lookup=False, skills=()):
         choices = [dict(type='null')]
         if self.players:
             choices.append(obj(dict(action=enum(['follow']), player=enum(self.players))))
@@ -182,10 +183,17 @@ class IntentView:
         if recipe_lookup:
             choices.append(obj(dict(action=enum(['check_recipe']), item=dict(type='string', minLength=1, maxLength=64),
                                     count=dict(type='integer', minimum=1, maximum=64))))
+        if 'collect_block' in skills:
+            choices.append(obj(dict(action=enum(['collect_block']),
+                                    block=dict(type='string', pattern=r'^[a-z0-9_]+_log$', maxLength=64))))
+        if 'craft' in skills:
+            choices.append(obj(dict(action=enum(['craft']),
+                                    item=dict(type='string', pattern=r'^[a-z0-9_]+$', maxLength=64),
+                                    count=dict(type='integer', minimum=1, maximum=64))))
         return envelope(choices, memory_ids)
 
-    def decode(self, intent):
-        validate(intent, self.schema()['properties']['intent'])
+    def decode(self, intent, *, skills=()):
+        validate(intent, self.schema(skills=skills)['properties']['intent'])
         if intent is None:
             return None
         result = deepcopy(intent)
@@ -229,7 +237,7 @@ def read_recipe(port, token, item, count):
         conn.close()
 
 
-def decide(core, question, state, *, recipe_lookup=None):
+def decide(core, question, state, *, recipe_lookup=None, skills=()):
     """Run a Minecraft turn through the existing Core, with at most one read-only lookup.
 
     The trusted game adapter supplies the state and optional recipe lookup. Only the
@@ -246,8 +254,13 @@ def decide(core, question, state, *, recipe_lookup=None):
               'Never claim an action happened without a verified result.\n'
               f'MINECRAFT_STATE: {context}\nCURRENT_OWNER_REQUEST: {json.dumps(question, ensure_ascii=False)}')
 
+    if skills:
+        prompt += ('\nChoose at most one skill. craft takes an output item and desired output count. '
+                   'collect_block picks up one nearby log. Prefer what is already in the bag. '
+                   'Only gather logs if they are needed. Do not announce completion before inventory evidence.')
+
     def ask(turn_prompt, *, allow_lookup=False, facts_only=False):
-        schema = envelope([dict(type='null')]) if facts_only else view.schema(recipe_lookup=allow_lookup)
+        schema = envelope([dict(type='null')]) if facts_only else view.schema(recipe_lookup=allow_lookup, skills=skills)
         answer = core.call('think', dict(prompt=turn_prompt, world=True, world_name='minecraft',
                                          response_schema=schema, purpose='decision'))
         validate({key: answer[key] for key in schema['properties'] if key in answer}, schema)
@@ -273,8 +286,8 @@ def decide(core, question, state, *, recipe_lookup=None):
         answer = ask(prompt + '\nRECIPE_DATA (observation only): ' + json.dumps(facts) +
                      '\nUse these facts to explain ingredients and missing items. '
                      'Nearby does not mean reachable. Missing crafting data does not rule out other methods. '
-                     'Do not guess a recipe or claim that anything was crafted.', facts_only=True)
-    return dict(answer, intent=view.decode(answer['intent']))
+                     'Do not guess a recipe or claim that anything was crafted.', facts_only=not skills)
+    return dict(answer, intent=view.decode(answer['intent'], skills=skills))
 
 
 class ActionGate:
