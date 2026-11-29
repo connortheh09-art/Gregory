@@ -1,0 +1,107 @@
+'use strict'
+// Skill registry: the reusable capabilities Gemma chooses between. Each skill answers two
+// separate questions — "can I do this right now" and "did it actually happen" — and the
+// dispatcher refuses to report success a skill could not verify.
+
+const SKILLS = new Map()
+
+function define(id, spec) {
+  if (!id || typeof id !== 'string') throw new Error('skill needs an id')
+  if (typeof spec.check !== 'function' || typeof spec.run !== 'function') {
+    throw new Error(`skill ${id} needs check and run`)
+  }
+  SKILLS.set(id, Object.assign({ id, args: {}, timeoutMs: 60000 }, spec))
+}
+
+function list() {
+  return [...SKILLS.keys()]
+}
+
+function describe(id) {
+  const skill = SKILLS.get(id)
+  if (!skill) throw new Error(`unknown skill ${id}`)
+  return { id: skill.id, args: skill.args, timeoutMs: skill.timeoutMs }
+}
+
+function validate(skill, args) {
+  const declared = skill.args || {}
+  const problems = []
+  for (const key of Object.keys(args)) {
+    if (!(key in declared)) problems.push(`unknown argument ${key}`)
+  }
+  const resolved = {}
+  for (const [key, spec] of Object.entries(declared)) {
+    const value = args[key]
+    if (value === undefined) {
+      if (spec.required) problems.push(`missing argument ${key}`)
+      else if ('default' in spec) resolved[key] = spec.default
+      continue
+    }
+    if (spec.type === 'number' && !Number.isFinite(value)) problems.push(`${key} must be a number`)
+    else if (spec.type === 'string' && typeof value !== 'string') problems.push(`${key} must be a string`)
+    else if (spec.type === 'string' && spec.maxLength && value.length > spec.maxLength) {
+      problems.push(`${key} too long`)
+    }
+    resolved[key] = value
+  }
+  return { problems, args: resolved }
+}
+
+function withTimeout(promise, ms, onTimeout) {
+  if (!ms) return promise
+  let timer
+  const guard = new Promise(resolve => {
+    timer = setTimeout(() => resolve(onTimeout()), ms)
+  })
+  return Promise.race([promise, guard]).finally(() => clearTimeout(timer))
+}
+
+/**
+ * Run one skill and report what was verified. Nothing reaches the caller as `arrived`
+ * unless the skill returned verified evidence.
+ */
+async function invoke(bot, id, args = {}, context = {}) {
+  const skill = SKILLS.get(id)
+  if (!skill) return { status: 'failed', skill: id, evidence: { verified: false, reason: 'unknown_skill' } }
+
+  const { problems, args: clean } = validate(skill, args || {})
+  if (problems.length) {
+    return { status: 'failed', skill: id, evidence: { verified: false, reason: 'bad_args', problems } }
+  }
+
+  let check
+  try {
+    check = await skill.check(bot, clean, context)
+  } catch (error) {
+    return { status: 'failed', skill: id, evidence: { verified: false, reason: 'check_threw', error: error.message } }
+  }
+  if (check && check.ok === false) {
+    return {
+      status: 'failed', skill: id,
+      evidence: { verified: false, reason: check.reason || 'precondition_unmet', missing: check.missing || [] },
+    }
+  }
+
+  const started = Date.now()
+  let outcome
+  try {
+    outcome = await withTimeout(
+      Promise.resolve(skill.run(bot, clean, context)),
+      skill.timeoutMs,
+      () => ({ status: 'timed_out', evidence: { verified: false, reason: 'timeout' } }),
+    )
+  } catch (error) {
+    return {
+      status: 'failed', skill: id,
+      evidence: { verified: false, reason: 'run_threw', error: error.message || String(error) },
+    }
+  }
+
+  const evidence = Object.assign({ verified: false }, outcome && outcome.evidence)
+  let status = (outcome && outcome.status) || 'failed'
+  // The anti-lying rule: a skill cannot declare an arrival it did not verify.
+  if (status === 'arrived' && evidence.verified !== true) status = 'unverified'
+  return { status, skill: id, durationMs: Date.now() - started, evidence }
+}
+
+module.exports = { define, invoke, list, describe, validate, withTimeout }
