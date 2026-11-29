@@ -87,11 +87,15 @@ def identity() -> str:
     return sections().get("persona", "")
 
 
-def guide() -> str:
-    for name, text in sections().items():
-        if name.startswith("world guide"):
-            return text
-    return ""
+def guide(world_name: str | None = None) -> str:
+    """The guide for one world. A named block wins; otherwise the generic block.
+    Never hand one game's guide to another game."""
+    blocks = sections()
+    if world_name:
+        named = blocks.get("world guide — " + str(world_name).strip().lower())
+        if named:
+            return named
+    return blocks.get("world guide", "")
 
 
 def surface(name: str | None) -> str:
@@ -108,18 +112,20 @@ def base_persona(stored: str | None) -> str:
     return text
 
 
-def speech_system(profile: dict, *, surface_name: str | None = None, world: bool = False) -> str:
+def speech_system(profile: dict, *, surface_name: str | None = None, world: bool = False,
+                  world_name: str | None = None) -> str:
     """System prompt for every call that speaks or decides as Gregory.
 
     surface_name: 'voice' or 'text' — one line of context, nothing more.
     world: include the game guide. Default off, so text surfaces never hear about GMod.
+    world_name: 'minecraft' picks that block instead of the generic one.
     """
     parts = [base_persona((profile or {}).get("persona"))]
     context = surface(surface_name)
     if context:
         parts.append(context)
     if world:
-        parts.append(guide())
+        parts.append(guide(world_name))
     parts.append(_SPEECH_RULES)
     goals = (profile or {}).get("goals")
     if goals:

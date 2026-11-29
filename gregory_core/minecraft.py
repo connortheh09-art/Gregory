@@ -1,0 +1,264 @@
+"""Minecraft adapter: exact state in, bounded intents out, verified outcomes only.
+
+No network, no database, no dispatcher. The bot (mineflayer) is a transport seam; this
+module owns what Gregory is told about the world, what he may ask for, and whether he is
+allowed to claim that it worked. Pathfinding and movement live in the executor, not here,
+so the model picks intents and the code does the moving.
+"""
+import math
+from copy import deepcopy
+
+from gregory_core.decision_contract import SchemaViolation, validate, obj, text, enum, envelope
+
+MAX_SNAPSHOT = 1400
+MAX_INVENTORY_ROWS = 8
+MAX_PLAYERS = 6
+MAX_HOSTILES = 4
+ACTIONS = ('follow', 'goto', 'stop', 'jump', 'look')
+VERIFIED = ('arrived', 'jumped', 'looked')
+FAILED = ('failed', 'timed_out', 'interrupted', 'cancelled', 'no_model')
+DONE_PHRASES = ("i'm there", 'im there', 'i am there', 'made it', 'arrived',
+                'i finished', 'finished that', 'done with that', 'all set', 'completed that')
+_SPAN = 30_000_000
+
+
+class IdleRefused(ValueError):
+    """Idle activity may not start while an owner request is in flight."""
+
+
+def _num(value, lo, hi, name):
+    if type(value) not in (int, float) or not math.isfinite(value) or not lo <= value <= hi:
+        raise ValueError('bounded %s required' % name)
+    return value
+
+
+def _word(value, limit, name):
+    if not isinstance(value, str) or not value or len(value) > limit:
+        raise ValueError('bounded %s required' % name)
+    return value
+
+
+def _position(pos):
+    if not isinstance(pos, dict):
+        raise ValueError('bounded position required')
+    return tuple(round(_num(pos.get(axis), -_SPAN, _SPAN, 'position'), 1) for axis in 'xyz')
+
+
+def _rows(value, name, limit):
+    if value is None:
+        return []
+    if type(value) is not list or len(value) > limit:
+        raise ValueError('bounded %s required' % name)
+    return value
+
+
+def _line_items(rows, suffix='', cap=None):
+    """'bread x12, oak_log x32' from [{name,count}] — order kept, never guessed."""
+    if not rows:
+        return 'empty'
+    out, seen = [], {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError('bounded item required')
+        name = _word(row.get('name'), 64, 'item name')
+        count = _num(row.get('count', 1), 1, 6400, 'item count')
+        seen[name] = seen.get(name, 0) + count
+    for name, count in seen.items():
+        out.append('%s x%g' % (name, count))
+    if cap is not None and len(out) > cap:
+        return ', '.join(out[:cap]) + ' (+%d more)%s' % (len(out) - cap, suffix)
+    return ', '.join(out) + suffix
+
+
+def _near(rows, cap, unit='m'):
+    if not rows:
+        return 'nobody'
+    pairs = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError('bounded entity required')
+        name = _word(row.get('name'), 64, 'entity name')
+        dist = _num(row.get('distance'), 0, 512, 'entity distance')
+        pairs.append((dist, name))
+    pairs.sort()
+    shown = ['%s %.1f%s' % (name, dist, unit) for dist, name in pairs[:cap]]
+    if len(pairs) > cap:
+        shown.append('(+%d more)' % (len(pairs) - cap))
+    return ', '.join(shown)
+
+
+def snapshot(state, *, limit=MAX_SNAPSHOT):
+    """Exact, bounded text block for one turn. Every number comes from the server.
+
+    Fields, all optional except position: dimension, health, food, armor, xp_level,
+    held, inventory, players, mobs, action, day. Absent facts are stated as absent,
+    never filled in.
+    """
+    if type(state) is not dict:
+        raise ValueError('bounded state required')
+    if type(limit) is not int or not 200 <= limit <= 4000:
+        raise ValueError('bounded limit required')
+    pos = _position(state.get('position'))
+    dimension = _word(state.get('dimension') or 'unknown', 40, 'dimension')
+    day = state.get('day')
+    when = '' if day not in (True, False) else (', day' if day else ', night')
+    lines = ['where: %s at (%.1f, %.1f, %.1f)%s' % (dimension, pos[0], pos[1], pos[2], when)]
+    stats = []
+    for key, name, hi in (('health', 'health', 20), ('food', 'food', 20), ('armor', 'armor', 20), ('xp_level', 'xp', 100000)):
+        if key in state:
+            stats.append('%s %g' % (name, _num(state[key], 0, hi, name)))
+    lines.append('self: ' + (', '.join(stats) if stats else 'no readings'))
+    held = state.get('held')
+    if held is not None:
+        lines.append('held: ' + _line_items([held] if isinstance(held, dict) else held))
+    if 'inventory' in state:
+        lines.append('bag: ' + _line_items(_rows(state['inventory'], 'inventory', 41), cap=MAX_INVENTORY_ROWS))
+    if 'players' in state:
+        lines.append('near: ' + _near(_rows(state['players'], 'players', 64), MAX_PLAYERS))
+    if 'mobs' in state:
+        lines.append('mobs: ' + _near(_rows(state['mobs'], 'mobs', 64), MAX_HOSTILES))
+    action = state.get('action')
+    if action:
+        if not isinstance(action, dict):
+            raise ValueError('bounded action required')
+        kind = _word(action.get('kind'), 20, 'action kind')
+        status = _word(action.get('status', 'running'), 20, 'action status')
+        target = action.get('target')
+        elapsed = action.get('elapsed')
+        bits = '%s %s, %s' % (kind, target if isinstance(target, str) else '', status)
+        if elapsed is not None:
+            bits += ', %gs' % _num(elapsed, 0, 36000, 'elapsed')
+        lines.append('doing: ' + ' '.join(bits.split()))
+    out = '\n'.join(lines)
+    while len(out) > limit and len(lines) > 2:
+        lines.pop()
+        lines[-1] = lines[-1] + ' (truncated)'
+        out = '\n'.join(lines)
+    if len(out) > limit:
+        raise ValueError('bounded snapshot required')
+    return out
+
+
+class IntentView:
+    """Turn-local label tables and the intent schema. Same rules as TurnChoices:
+    validate first, exact enums, no fuzzy match, no raw-ID fallback."""
+
+    def __init__(self, view):
+        if type(view) is not dict:
+            raise ValueError('bounded view required')
+        self.view = deepcopy(view)
+        self.players, self.destinations = {}, {}
+        for prefix, field, table in (('P', 'players', self.players), ('D', 'destinations', self.destinations)):
+            for index, row in enumerate(self.view.get(field) or [], 1):
+                if not isinstance(row, dict):
+                    raise ValueError('bounded %s required' % field)
+                label = prefix + str(index)
+                if field == 'players':
+                    table[label] = _word(row.get('name'), 64, 'player name')
+                else:
+                    table[label] = (_word(row.get('id'), 40, 'destination id'), _position(row))
+                row['id'] = label
+        self.action = self.view.get('action') or {}
+
+    def schema(self, *, memory_ids=()):
+        choices = [dict(type='null')]
+        if self.players:
+            choices.append(obj(dict(action=enum(['follow']), player=enum(self.players))))
+        choices.append(obj(dict(action=enum(['look']))))
+        if self.destinations:
+            choices.append(obj(dict(action=enum(['goto']), destination=enum(self.destinations),
+                                    budget_seconds=dict(type='integer', minimum=30, maximum=600))))
+        choices.append(obj(dict(action=enum(['jump']))))
+        choices.append(obj(dict(action=enum(['stop']))))
+        return envelope(choices, memory_ids)
+
+    def decode(self, intent):
+        validate(intent, self.schema()['properties']['intent'])
+        if intent is None:
+            return None
+        result = deepcopy(intent)
+        action = result['action']
+        if action == 'follow':
+            result['player'] = self.players[result['player']]
+        elif action == 'look' and result.get('target'):
+            if result['target'] not in self.players and result['target'] not in self.destinations:
+                raise SchemaViolation('unknown look target')
+            result['target'] = dict(player=self.players[result['target']]) if result['target'] in self.players \
+                else dict(destination=self.destinations[result['target']][0])
+        elif action == 'goto':
+            ident, pos = self.destinations[result['destination']]
+            result['target'] = ident
+            result['position'] = dict(zip('xyz', pos))
+        return result
+
+
+class ActionGate:
+    """One owner request at a time. Idle never preempts. Stop is immediate. A late result
+    for a token that is no longer current is discarded, never promoted to truth."""
+
+    def __init__(self, clock=None):
+        import time
+        self.clock = clock or time.monotonic
+        self.count = 0
+        self.active = None
+        self.status = 'idle'
+        self.verified = False
+        self.last = None
+        self.discarded = 0
+
+    def owner_request(self, intent):
+        self.count += 1
+        token = self.count
+        self.active = dict(id=token, intent=deepcopy(intent), owner=True, started=self.clock())
+        self.status, self.verified = 'running', False
+        return token
+
+    def idle_request(self, intent):
+        if self.active is not None:
+            raise IdleRefused('owner request in progress')
+        return self.owner_request(intent)
+
+    def stop(self):
+        token = (self.active or {}).get('id')
+        if token is not None:
+            self.active = None
+            self.status, self.verified = 'stopped', False
+        return token
+
+    def report(self, token, outcome):
+        """Record what the executor actually observed. Returns True only when the result
+        is a verified success for the current token."""
+        if type(outcome) is not dict:
+            raise ValueError('bounded outcome required')
+        status = outcome.get('status')
+        if status not in VERIFIED + FAILED:
+            raise ValueError('bounded outcome status required')
+        current = (self.active or {}).get('id')
+        if token is None or token != current:
+            self.discarded += 1
+            return False
+        self.active = None
+        self.last = dict(token=token, status=status, evidence=deepcopy(outcome.get('evidence') or {}))
+        self.status = 'done' if status in VERIFIED else status
+        self.verified = status in VERIFIED
+        return self.verified
+
+    def may_say(self, line):
+        """A done-claim gets through only when the executor verified the outcome."""
+        if not isinstance(line, str):
+            raise ValueError('bounded line required')
+        low = ' '.join(line.lower().split())
+        claim = any(phrase in low for phrase in DONE_PHRASES)
+        return (not claim) or self.verified
+
+
+def dispatch(gate, executor, intent, *, owner=True):
+    """Wire one decision to the executor. Stop cancels immediately, mid-path included."""
+    action = intent.get('action') if isinstance(intent, dict) else None
+    if action == 'stop':
+        token = gate.stop()
+        executor.cancel(token)
+        return token
+    token = gate.owner_request(intent) if owner else gate.idle_request(intent)
+    executor.start(intent, token)
+    return token
