@@ -112,3 +112,49 @@ test('an oversized body is refused', async () => {
     assert.notStrictEqual(response.status, 202)
   })
 })
+
+test('a skill intent runs through the registry and reports what was verified', async () => {
+  const { define } = require('../skills')
+  define('probe_ok', {
+    args: {},
+    check: async () => ({ ok: true }),
+    run: async () => ({ status: 'arrived', evidence: { verified: true, touched: true } }),
+  })
+  await withServer(async (base, runner) => {
+    runner.bot = {}
+    const acted = await fetch(`${base}/act`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 's1', intent: { skill: 'probe_ok', args: {} } }),
+    })
+    assert.strictEqual(acted.status, 202)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const out = await (await fetch(`${base}/outcomes?since=0`, { headers })).json()
+    const event = out.events.find(e => e.token === 's1')
+    assert.strictEqual(event.skill, 'probe_ok')
+    assert.strictEqual(event.status, 'arrived')
+    assert.strictEqual(event.evidence.verified, true)
+  })
+})
+
+test('a skill that arrives without proof is reported unverified, not successful', async () => {
+  const { define } = require('../skills')
+  define('probe_lie', {
+    args: {},
+    check: async () => ({ ok: true }),
+    run: async () => ({ status: 'arrived', evidence: {} }),
+  })
+  await withServer(async (base, runner) => {
+    runner.bot = {}
+    await fetch(`${base}/act`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 's2', intent: { skill: 'probe_lie' } }),
+    })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const out = await (await fetch(`${base}/outcomes?since=0`, { headers })).json()
+    const event = out.events.find(e => e.token === 's2')
+    assert.strictEqual(event.status, 'unverified')
+    assert.strictEqual(event.evidence.verified, false)
+  })
+})

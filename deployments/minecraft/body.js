@@ -1,0 +1,110 @@
+'use strict'
+// Live body: an authenticated player in, verified skills out. Nothing here thinks.
+// The gate sends {skill, args}; a skill either returns verified evidence or a failure, and
+// this process never upgrades one into the other.
+
+const fs = require('node:fs')
+const path = require('node:path')
+const mineflayer = require('mineflayer')
+const { pathfinder } = require('mineflayer-pathfinder')
+const { MinecraftJavaTokenManager } = require('prismarine-auth/src/TokenManagers/MinecraftJavaTokenManager')
+const { buildState } = require('./state')
+const { ActionRunner } = require('./runner')
+const { createServer } = require('./server')
+require('./skillpack')
+
+mineflayer.plugin(pathfinder)
+
+const HERE = __dirname
+const TOKEN_FILE = process.env.MC_TOKEN_FILE || path.join(HERE, 'mc-token.json')
+const HOST = process.env.MC_HOST || '127.0.0.1'
+const PORT = Number(process.env.MC_PORT || 25565)
+const VERSION = process.env.MC_VERSION || '1.21.11'
+const BIND_PORT = Number(process.env.BODY_PORT || 25577)
+const SECRET = process.env.BODY_TOKEN || ''
+const RADIUS = Number(process.env.BODY_RADIUS || 32)
+
+const log = (...args) => console.log(new Date().toISOString(), ...args)
+
+if (SECRET.length < 16) {
+  log('FATAL BODY_TOKEN of at least 16 characters required')
+  process.exit(2)
+}
+
+// The token file is live credentials: read it, never print it.
+function loadToken() {
+  const raw = JSON.parse(fs.readFileSync(TOKEN_FILE, 'utf8'))
+  if (!raw || !raw.token || !raw.profile || !raw.profile.id || !raw.profile.name) {
+    throw new Error('token file needs token and profile{id,name}')
+  }
+  return { accessToken: raw.token, profile: raw.profile }
+}
+
+async function profileKeysFor(accessToken) {
+  const manager = new MinecraftJavaTokenManager({ getCached: async () => ({}) })
+  const { profileKeys } = await manager.fetchCertificates(accessToken)
+  if (!profileKeys || !profileKeys.private || !profileKeys.public) {
+    throw new Error('certificates returned without key pair')
+  }
+  return profileKeys
+}
+
+// Mineflayer's function-form auth must do all three jobs itself: set the session, declare that
+// we have credentials (without it the sessionserver join is skipped and the server calls a valid
+// token an invalid session), and start the connection.
+function authFor(accessToken, profile, profileKeys) {
+  return (client, options) => {
+    const session = { accessToken, selectedProfile: { id: profile.id, name: profile.name } }
+    client.session = session
+    client.username = profile.name
+    client.uuid = profile.id
+    client.profileKeys = profileKeys
+    options.profileKeys = profileKeys
+    options.accessToken = accessToken
+    options.haveCredentials = true
+    client.emit('session', session)
+    options.connect(client)
+  }
+}
+
+async function main() {
+  const { accessToken, profile } = loadToken()
+  const profileKeys = await profileKeysFor(accessToken)
+  log('certs exp=' + profileKeys.expiresOn.toISOString() + ' pk=yes sigV2len=' +
+    String(profileKeys.signatureV2 && profileKeys.signatureV2.length))
+
+  const bot = mineflayer.createBot({
+    host: HOST,
+    port: PORT,
+    username: profile.name,
+    version: VERSION,
+    auth: authFor(accessToken, profile, profileKeys),
+    profileKeys,
+    checkTimeoutInterval: 60000,
+  })
+
+  bot.on('error', error => log('ERR ' + (error && error.message)))
+  bot.on('kicked', reason => log('KICKED ' + JSON.stringify(reason).slice(0, 300)))
+  bot.on('end', reason => log('END ' + reason))
+  bot.on('death', () => log('DEATH at ' + JSON.stringify(bot.entity && bot.entity.position)))
+  // Chat is observed, never answered here: replies belong to the Core, not the body.
+  bot.on('chat', (username, message) => log('CHAT ' + username + ': ' + String(message).slice(0, 200)))
+
+  bot.once('spawn', () => {
+    log('SPAWN ' + JSON.stringify(bot.entity.position))
+    const runner = new ActionRunner(bot)
+    const server = createServer({
+      runner,
+      stateOf: () => buildState(bot, { radius: RADIUS, action: runner.current() }),
+      token: SECRET,
+      host: '127.0.0.1',
+    })
+    server.on('error', error => log('HTTP_ERR ' + (error && error.message)))
+    server.listen(BIND_PORT, '127.0.0.1', () => log('BODY listening 127.0.0.1:' + BIND_PORT))
+  })
+}
+
+main().catch(error => {
+  log('FATAL ' + (error && error.message))
+  process.exit(1)
+})

@@ -5,6 +5,7 @@
 
 const http = require('node:http')
 const crypto = require('node:crypto')
+const { invoke, list } = require('./skills')
 
 const MAX_BODY = 64 * 1024
 
@@ -71,6 +72,12 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
   const dispatch = (intent, id) => {
     const action = intent && intent.action
     const run = async () => {
+      // Skills are the only path that can claim a world change happened: they verify before and
+      // after, and anything short of `arrived` + verified:true comes back as a failure here.
+      if (intent && intent.skill) {
+        const outcome = await invoke(runner.bot, intent.skill, intent.args || {}, { runner, signal: intent.signal })
+        return Object.assign({ token: id, skill: intent.skill }, outcome)
+      }
       if (action === 'goto') return runner.goto(id, intent.position, { within: intent.within })
       if (action === 'follow') return runner.follow(id, intent.entity, { range: intent.range })
       if (action === 'jump') return runner.jump(id)
@@ -91,6 +98,9 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
     try {
       if (req.method === 'GET' && url.pathname === '/state') {
         return reply(res, 200, { ok: true, state: stateOf(), action: runner.current() })
+      }
+      if (req.method === 'GET' && url.pathname === '/skills') {
+        return reply(res, 200, { ok: true, skills: list() })
       }
       if (req.method === 'GET' && url.pathname === '/outcomes') {
         const since = Number(url.searchParams.get('since') || 0)
