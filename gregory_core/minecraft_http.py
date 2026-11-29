@@ -9,6 +9,7 @@ bytes. Two rules keep it honest:
 from __future__ import annotations
 
 import json
+from threading import RLock
 import urllib.error
 import urllib.request
 
@@ -73,6 +74,8 @@ class HttpExecutor:
         self.restarted = False
         self.last_event = 0
         self.token_boot = {}
+        self._turn_lock = RLock()
+        self._stop_generation = 0
 
     def _note_boot(self, value):
         boot = value.get('boot') if isinstance(value, dict) else None
@@ -120,24 +123,35 @@ class HttpExecutor:
         return self._call('GET', '/state')
 
     def owner_turn(self, core, gate, question, *, recipe_lookup=None):
-        """Run one authenticated owner turn; the caller must invalidate pending decisions on stop."""
-        observed = self.state()
-        boot = self.boot
-        if boot is None:
-            raise ExecutorRefused('body did not identify its boot')
-        self.pump(gate)
-        if self.boot != boot:
-            raise ExecutorRefused('body changed before decision')
+        """Run an authenticated owner turn without holding the stop lock during inference."""
+        with self._turn_lock:
+            generation = self._stop_generation
+            observed = self.state()
+            boot = self.boot
+            if boot is None:
+                raise ExecutorRefused('body did not identify its boot')
+            self.pump(gate)
+            if self.boot != boot:
+                raise ExecutorRefused('body changed before decision')
         answer = decide(core, question, observed['state'], recipe_lookup=recipe_lookup)
-        intent = answer['intent']
-        if intent is None:
-            say = answer['say']
-            return {'say': say if gate.may_say(say, use_receipt=False) else '', 'token': None}
-        if self.boot != boot:
-            raise ExecutorRefused('body changed during decision')
-        token = dispatch(gate, self, intent)
-        # Never forward model narration as evidence of completion.
-        return {'say': '', 'token': token}
+        with self._turn_lock:
+            if generation != self._stop_generation:
+                raise ExecutorRefused('turn invalidated by stop')
+            if self.boot != boot:
+                raise ExecutorRefused('body changed during decision')
+            intent = answer['intent']
+            if intent is None:
+                say = answer['say']
+                return {'say': say if gate.may_say(say, use_receipt=False) else '', 'token': None}
+            token = self.stop(gate) if intent['action'] == 'stop' else dispatch(gate, self, intent)
+            # Never forward model narration as evidence of completion.
+            return {'say': '', 'token': token}
+
+    def stop(self, gate):
+        """Invalidate pending turns even when no action has reached the body yet."""
+        with self._turn_lock:
+            self._stop_generation += 1
+            return gate.stop(self)
 
     def outcomes(self, since=None):
         since = self.last_event if since is None else since
@@ -176,6 +190,10 @@ class HttpExecutor:
         restart killed as failed — the gate would otherwise wait forever on a token whose
         executor no longer exists.
         """
+        with self._turn_lock:
+            return self._pump(gate)
+
+    def _pump(self, gate):
         events = self.outcomes()
         reported = []
         if self.restarted:

@@ -1,12 +1,14 @@
 """Exercise the recipe tool through the actual Core without a provider or game connection."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 
 from gregory_core.decision_contract import SchemaViolation
 from gregory_core.minecraft import ActionGate, decide
-from gregory_core.minecraft_http import HttpExecutor
+from gregory_core.minecraft_http import ExecutorRefused, HttpExecutor
 from gregory_core.runtime import Core, FixtureProvider
 
 
@@ -83,6 +85,42 @@ class RecipeTurnTests(unittest.TestCase):
                 self.assertEqual(executor.pump(gate), [('core:1', True)])
                 self.assertTrue(gate.verified)
             finally:
+                core.call('stop')
+                core.thread.join(3)
+
+    def test_stop_invalidates_a_model_reply_before_it_can_dispatch(self):
+        thinking, release = Event(), Event()
+        calls = []
+
+        class HeldProvider(Provider):
+            def generate_constrained(self, profile, prompt, *, images, response_schema,
+                                     purpose, surface, world, world_name):
+                thinking.set()
+                if not release.wait(3):
+                    raise TimeoutError('test did not release model')
+                return super().generate_constrained(
+                    profile, prompt, images=images, response_schema=response_schema,
+                    purpose=purpose, surface=surface, world=world, world_name=world_name)
+
+        def body(method, path, payload):
+            calls.append(path)
+            return 200, dict(ok=True, boot='body', state=STATE)
+
+        executor = HttpExecutor('http://localhost', 'test-credential-123', transport=body)
+        gate = ActionGate(epoch='core')
+        with TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as worker:
+            core = Core(Path(root) / 'core', provider=HeldProvider({'action': 'jump'})).start()
+            try:
+                turn = worker.submit(executor.owner_turn, core, gate, 'Jump once.')
+                self.assertTrue(thinking.wait(2))
+                self.assertIsNone(executor.stop(gate))
+                release.set()
+                with self.assertRaisesRegex(ExecutorRefused, 'invalidated by stop'):
+                    turn.result(timeout=2)
+                self.assertNotIn('/act', calls)
+                self.assertIsNone(gate.current())
+            finally:
+                release.set()
                 core.call('stop')
                 core.thread.join(3)
 
