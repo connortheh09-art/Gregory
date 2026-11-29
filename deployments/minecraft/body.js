@@ -13,8 +13,6 @@ const { ActionRunner } = require('./runner')
 const { createServer } = require('./server')
 require('./skillpack')
 
-mineflayer.plugin(pathfinder)
-
 const HERE = __dirname
 const TOKEN_FILE = process.env.MC_TOKEN_FILE || path.join(HERE, 'mc-token.json')
 const HOST = process.env.MC_HOST || '127.0.0.1'
@@ -82,6 +80,8 @@ async function main() {
     profileKeys,
     checkTimeoutInterval: 60000,
   })
+  // 4.x loads plugins per bot, not on the module.
+  bot.loadPlugin(pathfinder)
 
   bot.on('error', error => log('ERR ' + (error && error.message)))
   bot.on('kicked', reason => log('KICKED ' + JSON.stringify(reason).slice(0, 300)))
