@@ -24,3 +24,9 @@ Test: malformed/withdrawn/duplicate/stale actions reject; reconnect cannot repla
 ## License / attribution
 
 [Pinned LICENSE.md](https://github.com/VedalAI/neuro-sdk/blob/0cad33ac692f6cc90d36747fea9bbc53ca34b97a/LICENSE.md): MIT, Vedal AI. Retain applicable license/copyright notices for reused code and record source pin/modifications. SDK licensing does not grant rights to Neuro's private software, identity assets or unrelated third-party SDKs. No implementation vendored here.
+
+## Minecraft Core/body boundary — 2026-11-29
+
+The pinned CommandHandler's validation/execute split illustrates why accepting an intent is not completing it. Reuse Gregory's Core, scoped schema and action gate, not the SDK runtime. The Minecraft adapter supplies observed state and accepts narrowly typed actions; Gemma remains the only decision maker. The desktop client is an observation source, not a second controller. Its frames must be attributed to the active Minecraft session before offering screen inspection; spectator perspective is not bot perspective.
+
+Offline acceptance: an actual Core with a fixture provider selects one jump from the Minecraft schema, the HTTP seam submits exactly once, and only the matching receipt verifies completion. A restart detected by outcome polling must retry with the new body's cursor. Live acceptance additionally requires a real provider, authenticated Mineflayer spawn, a visible physical result, and a fresh Minecraft-only frame; those are separate from this fixture.

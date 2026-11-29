@@ -5,8 +5,12 @@ module owns what Gregory is told about the world, what he may ask for, and wheth
 allowed to claim that it worked. Pathfinding and movement live in the executor, not here,
 so the model picks intents and the code does the moving.
 """
+import json
 import math
+import re
 from copy import deepcopy
+from http.client import HTTPConnection, HTTPException
+from urllib.parse import urlencode
 
 from gregory_core.decision_contract import SchemaViolation, validate, obj, text, enum, envelope
 
@@ -165,7 +169,7 @@ class IntentView:
                 row['id'] = label
         self.action = self.view.get('action') or {}
 
-    def schema(self, *, memory_ids=()):
+    def schema(self, *, memory_ids=(), recipe_lookup=False):
         choices = [dict(type='null')]
         if self.players:
             choices.append(obj(dict(action=enum(['follow']), player=enum(self.players))))
@@ -175,6 +179,9 @@ class IntentView:
                                     budget_seconds=dict(type='integer', minimum=30, maximum=600))))
         choices.append(obj(dict(action=enum(['jump']))))
         choices.append(obj(dict(action=enum(['stop']))))
+        if recipe_lookup:
+            choices.append(obj(dict(action=enum(['check_recipe']), item=dict(type='string', minLength=1, maxLength=64),
+                                    count=dict(type='integer', minimum=1, maximum=64))))
         return envelope(choices, memory_ids)
 
     def decode(self, intent):
@@ -195,6 +202,79 @@ class IntentView:
             result['target'] = ident
             result['position'] = dict(zip('xyz', pos))
         return result
+
+
+def read_recipe(port, token, item, count):
+    """Read the authenticated Mineflayer loopback endpoint without following redirects."""
+    if (not isinstance(item, str) or not re.fullmatch(r'[a-z0-9_]{1,64}', item)
+            or type(count) is not int or not 1 <= count <= 64):
+        raise ValueError('canonical item and count from 1 to 64 required')
+    conn = HTTPConnection('127.0.0.1', port, timeout=2)
+    try:
+        conn.request('GET', '/recipe?' + urlencode(dict(item=item, count=count)),
+                     headers={'Authorization': 'Bearer ' + token})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise OSError('Minecraft recipe lookup unavailable')
+            body = response.read(4097)
+        if len(body) > 4096:
+            raise ValueError('bounded recipe response required')
+        result = json.loads(body)
+        if not isinstance(result, dict) or result.get('ok') is not True:
+            raise ValueError('invalid recipe response')
+        return result.get('facts')
+    except HTTPException as error:
+        raise OSError('Minecraft recipe lookup unavailable') from error
+    finally:
+        conn.close()
+
+
+def decide(core, question, state, *, recipe_lookup=None):
+    """Run a Minecraft turn through the existing Core, with at most one read-only lookup.
+
+    The trusted game adapter supplies the state and optional recipe lookup. Only the
+    returned native intent goes to dispatch; intermediate tool requests and speech do not.
+    """
+    if not isinstance(question, str) or not question.strip() or len(question) > 1200:
+        raise ValueError('bounded Minecraft question required')
+    view = IntentView(state)
+    context = json.dumps(dict(
+        state=snapshot(view.view), players=list(view.players.items()),
+        destinations=list(view.destinations),
+    ), ensure_ascii=False)
+    prompt = ('Use only the offered actions and current game evidence. '
+              'Never claim an action happened without a verified result.\n'
+              f'MINECRAFT_STATE: {context}\nCURRENT_OWNER_REQUEST: {json.dumps(question, ensure_ascii=False)}')
+
+    def ask(turn_prompt, *, allow_lookup=False, facts_only=False):
+        schema = envelope([dict(type='null')]) if facts_only else view.schema(recipe_lookup=allow_lookup)
+        answer = core.call('think', dict(prompt=turn_prompt, world=True, world_name='minecraft',
+                                         response_schema=schema, purpose='decision'))
+        validate({key: answer[key] for key in schema['properties'] if key in answer}, schema)
+        return answer
+
+    decision_prompt = prompt
+    if recipe_lookup is not None:
+        decision_prompt += ('\nIf the request needs a recipe, choose check_recipe using the canonical '
+                   'Minecraft item name and desired total count. This only reads facts.')
+    answer = ask(decision_prompt, allow_lookup=recipe_lookup is not None)
+    intent = answer['intent']
+    if intent and intent['action'] == 'check_recipe':
+        name, count = intent['item'], intent['count']
+        facts = dict(item=name, count=count, status='unavailable')
+        if re.fullmatch(r'[a-z0-9_]{1,64}', name):
+            try:
+                observed = recipe_lookup(name, count)
+                if (isinstance(observed, dict) and observed.get('item') == name
+                        and observed.get('count') == count and len(json.dumps(observed)) <= 2800):
+                    facts = observed
+            except (OSError, ValueError):
+                pass
+        answer = ask(prompt + '\nRECIPE_DATA (observation only): ' + json.dumps(facts) +
+                     '\nUse these facts to explain ingredients and missing items. '
+                     'Nearby does not mean reachable. Missing crafting data does not rule out other methods. '
+                     'Do not guess a recipe or claim that anything was crafted.', facts_only=True)
+    return dict(answer, intent=view.decode(answer['intent']))
 
 
 class ActionGate:
@@ -282,15 +362,15 @@ class ActionGate:
         self.verified = status in VERIFIED
         return self.verified
 
-    def may_say(self, line):
+    def may_say(self, line, *, use_receipt=True):
         """A done-claim gets through only when the executor verified the outcome."""
         if not isinstance(line, str):
             raise ValueError('bounded line required')
         low = ' '.join(line.lower().split())
         if any(phrase in low for phrase in STOP_PHRASES):
-            return self.status == 'stopped'
+            return use_receipt and self.status == 'stopped'
         claim = any(phrase in low for phrase in DONE_PHRASES)
-        return (not claim) or self.verified
+        return (not claim) or (use_receipt and self.verified)
 
 
 def _start(gate, executor, token, intent):

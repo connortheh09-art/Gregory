@@ -12,6 +12,8 @@ import json
 import urllib.error
 import urllib.request
 
+from gregory_core.minecraft import decide, dispatch
+
 
 class ExecutorRefused(RuntimeError):
     """The body refused, was unreachable, or answered outside the contract."""
@@ -117,9 +119,33 @@ class HttpExecutor:
     def state(self):
         return self._call('GET', '/state')
 
+    def owner_turn(self, core, gate, question, *, recipe_lookup=None):
+        """Run one authenticated owner turn; the caller must invalidate pending decisions on stop."""
+        observed = self.state()
+        boot = self.boot
+        if boot is None:
+            raise ExecutorRefused('body did not identify its boot')
+        self.pump(gate)
+        if self.boot != boot:
+            raise ExecutorRefused('body changed before decision')
+        answer = decide(core, question, observed['state'], recipe_lookup=recipe_lookup)
+        intent = answer['intent']
+        if intent is None:
+            say = answer['say']
+            return {'say': say if gate.may_say(say, use_receipt=False) else '', 'token': None}
+        if self.boot != boot:
+            raise ExecutorRefused('body changed during decision')
+        token = dispatch(gate, self, intent)
+        # Never forward model narration as evidence of completion.
+        return {'say': '', 'token': token}
+
     def outcomes(self, since=None):
         since = self.last_event if since is None else since
+        boot = self.boot
         value = self._call('GET', '/outcomes?since=' + str(int(since)))
+        if since and self.boot != boot:
+            # The cursor sent with the first poll belonged to the previous body.
+            value = self._call('GET', '/outcomes?since=0')
         events = value.get('events') or []
         for event in events:
             if isinstance(event, dict) and isinstance(event.get('id'), int):
@@ -132,7 +158,10 @@ class HttpExecutor:
             # attributed to the boot it actually ran on.
             self.state()
         self.token_boot[token] = self.boot
-        self._call('POST', '/act', to_body(intent, token))
+        payload = to_body(intent, token)
+        if self.boot is not None:
+            payload['boot'] = self.boot
+        self._call('POST', '/act', payload)
         return token
 
     def cancel(self, token):

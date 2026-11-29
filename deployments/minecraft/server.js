@@ -134,6 +134,9 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
       if (req.method === 'POST' && url.pathname === '/act') {
         const body = await readJson(req)
         if (!body || !body.intent) return reply(res, 400, { ok: false, error: 'intent required' })
+        if (body.boot !== undefined && body.boot !== bootId) {
+          return reply(res, 409, { ok: false, error: 'body changed before dispatch' })
+        }
         const id = (typeof body.token === 'number' || typeof body.token === 'string') ? body.token : nextId
         dispatch(body.intent, id)
         return reply(res, 202, { ok: true, token: id })

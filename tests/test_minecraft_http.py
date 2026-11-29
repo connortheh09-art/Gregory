@@ -53,7 +53,7 @@ class ExecutorTest(unittest.TestCase):
         client.start({'action': 'jump'}, 'x:5')
         methods = [(call[0], call[1]) for call in transport.calls]
         self.assertEqual(methods, [('GET', '/state'), ('POST', '/act')])
-        self.assertEqual(transport.calls[1][2], {'token': 'x:5', 'intent': {'action': 'jump'}})
+        self.assertEqual(transport.calls[1][2], {'token': 'x:5', 'intent': {'action': 'jump'}, 'boot': 'b1'})
 
     def test_a_refusal_is_an_error_not_a_silent_success(self):
         client, _ = executor([(400, {'ok': False, 'error': 'intent required'})])
@@ -173,6 +173,17 @@ class BootTest(unittest.TestCase):
         self.assertEqual(client.pump(gate), [])
         self.assertEqual(gate.status, 'running')
         self.assertIsNotNone(gate.active)
+
+    def test_restart_discovered_by_poll_retries_without_the_old_cursor(self):
+        client, transport = executor([
+            (200, {'ok': True, 'boot': 'old', 'events': [{'id': 40}]}),
+            (200, {'ok': True, 'boot': 'new', 'events': []}),
+            (200, {'ok': True, 'boot': 'new', 'events': [{'id': 1}]}),
+        ])
+        client.outcomes()
+        self.assertEqual(client.outcomes(), [{'id': 1}])
+        self.assertEqual(transport.calls[-1][1], '/outcomes?since=0')
+        self.assertEqual(client.last_event, 1)
 
     def test_a_body_restart_resets_the_mark(self):
         client, transport = executor([

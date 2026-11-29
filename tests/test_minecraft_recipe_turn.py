@@ -1,0 +1,107 @@
+"""Exercise the recipe tool through the actual Core without a provider or game connection."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from gregory_core.decision_contract import SchemaViolation
+from gregory_core.minecraft import ActionGate, decide
+from gregory_core.minecraft_http import HttpExecutor
+from gregory_core.runtime import Core, FixtureProvider
+
+
+STATE = {'position': {'x': 0, 'y': 64, 'z': 0}}
+LOOKUP = {'action': 'check_recipe', 'item': 'bucket', 'count': 1}
+FACTS = {'item': 'bucket', 'count': 1, 'status': 'crafting_options', 'options': [
+    {'station': 'crafting_table', 'batches': 1, 'produces': 1,
+     'ingredients': [{'name': 'iron_ingot', 'need': 3, 'have': 1, 'missing': 2}]},
+]}
+
+
+class Provider(FixtureProvider):
+    def __init__(self, *intents):
+        self.intents = iter(intents)
+        self.requests = []
+
+    def generate_constrained(self, profile, prompt, *, images, response_schema,
+                             purpose, surface, world, world_name):
+        self.requests.append((prompt, dict(world_name=world_name, response_schema=response_schema)))
+        return dict(intent=next(self.intents), say='Fixture reply.', used_memory_ids=[])
+
+
+class RecipeTurnTests(unittest.TestCase):
+    def run_turn(self, provider, **kwargs):
+        with TemporaryDirectory() as root:
+            core = Core(Path(root) / 'core', provider=provider).start()
+            try:
+                return decide(core, 'Can you make me a bucket?', STATE, **kwargs)
+            finally:
+                core.call('stop')
+                core.thread.join(3)
+
+    def test_core_requests_recipe_then_sees_exact_facts_in_speech_only_turn(self):
+        provider = Provider(LOOKUP, None)
+        calls = []
+
+        def lookup(item, count):
+            calls.append((item, count))
+            return FACTS
+
+        result = self.run_turn(provider, recipe_lookup=lookup)
+        self.assertEqual(calls, [('bucket', 1)])
+        self.assertIsNone(result['intent'])
+        first, second = provider.requests
+        self.assertEqual(first[1]['world_name'], 'minecraft')
+        self.assertIn('check_recipe', json.dumps(first[1]['response_schema']))
+        self.assertIn(json.dumps(FACTS), second[0])
+        self.assertEqual(second[1]['response_schema']['properties']['intent'],
+                         {'anyOf': [{'type': 'null'}]})
+
+    def test_owner_turn_dispatches_once_and_waits_for_the_body_receipt(self):
+        calls = []
+
+        def body(method, path, payload):
+            calls.append((method, path, payload))
+            reply = dict(ok=True, boot='body')
+            if path == '/state':
+                reply['state'] = STATE
+            elif path.startswith('/outcomes') and len(calls) == 4:
+                reply['events'] = [dict(id=1, token='core:1', status='jumped')]
+            return 200, reply
+
+        executor = HttpExecutor('http://localhost', 'test-credential-123', transport=body)
+        gate = ActionGate(epoch='core')
+        with TemporaryDirectory() as root:
+            core = Core(Path(root) / 'core', provider=Provider({'action': 'jump'})).start()
+            try:
+                result = executor.owner_turn(core, gate, 'Jump once.')
+                self.assertEqual(result, dict(say='', token='core:1'))
+                self.assertFalse(gate.verified)
+                self.assertEqual(calls[2], ('POST', '/act', {
+                    'token': 'core:1', 'intent': {'action': 'jump'}, 'boot': 'body',
+                }))
+                self.assertEqual(executor.pump(gate), [('core:1', True)])
+                self.assertTrue(gate.verified)
+            finally:
+                core.call('stop')
+                core.thread.join(3)
+
+    def test_failed_lookup_is_unavailable_not_an_empty_recipe(self):
+        provider = Provider(LOOKUP, None)
+
+        def unavailable(*_):
+            raise TimeoutError()
+
+        self.run_turn(provider, recipe_lookup=unavailable)
+        self.assertIn('"status": "unavailable"', provider.requests[1][0])
+
+    def test_lookup_is_not_offered_without_game_reader(self):
+        provider = Provider(LOOKUP)
+        with self.assertRaises(SchemaViolation):
+            self.run_turn(provider)
+        self.assertEqual(len(provider.requests), 1)
+
+    def test_lookup_cannot_dispatch_an_action(self):
+        provider = Provider(LOOKUP, {'action': 'jump'})
+        with self.assertRaises(SchemaViolation):
+            self.run_turn(provider, recipe_lookup=lambda *_: FACTS)
