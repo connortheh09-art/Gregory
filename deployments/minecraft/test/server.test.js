@@ -1,0 +1,97 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert')
+const { createServer } = require('../server')
+
+const TOKEN = 'a'.repeat(32)
+
+function fakeRunner() {
+  const calls = []
+  return {
+    calls,
+    goto: async (id, point) => {
+      calls.push(['goto', id, point])
+      return { token: id, status: 'arrived', evidence: { distance: 0 } }
+    },
+    follow: async (id, entity) => ({ token: id, status: 'arrived', evidence: {} }),
+    jump: async id => ({ token: id, status: 'jumped', evidence: {} }),
+    look: async id => ({ token: id, status: 'looked', evidence: {} }),
+    stop: () => ({ token: 3, status: 'cancelled', evidence: { elapsed: 1 } }),
+    current: () => null,
+  }
+}
+
+async function withServer(fn) {
+  const runner = fakeRunner()
+  const server = createServer({ runner, stateOf: () => ({ position: { x: 1, y: 64, z: 2 } }), token: TOKEN })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  try {
+    await fn(base, runner)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
+}
+
+const headers = { authorization: `Bearer ${TOKEN}` }
+
+test('state needs the bearer token', async () => {
+  await withServer(async base => {
+    const denied = await fetch(`${base}/state`)
+    assert.strictEqual(denied.status, 401)
+    const ok = await fetch(`${base}/state`, { headers })
+    const body = await ok.json()
+    assert.strictEqual(ok.status, 200)
+    assert.strictEqual(body.state.position.y, 64)
+  })
+})
+
+test('an action is accepted and its outcome is readable afterwards', async () => {
+  await withServer(async base => {
+    const acted = await fetch(`${base}/act`, {
+      method: 'POST',
+      headers: Object.assign({ 'content-type': 'application/json' }, headers),
+      body: JSON.stringify({ token: 4, intent: { action: 'goto', position: { x: 1, y: 64, z: 2 } } }),
+    })
+    assert.strictEqual(acted.status, 202)
+    await new Promise(r => setTimeout(r, 10))
+    const events = await (await fetch(`${base}/outcomes?since=0`, { headers })).json()
+    assert.strictEqual(events.events.length, 1)
+    assert.strictEqual(events.events[0].status, 'arrived')
+    assert.strictEqual(events.events[0].token, 4)
+  })
+})
+
+test('an unknown action fails instead of being hinted at', async () => {
+  await withServer(async base => {
+    await fetch(`${base}/act`, {
+      method: 'POST',
+      headers: Object.assign({ 'content-type': 'application/json' }, headers),
+      body: JSON.stringify({ token: 9, intent: { action: 'fly' } }),
+    })
+    await new Promise(r => setTimeout(r, 10))
+    const events = await (await fetch(`${base}/outcomes?since=0`, { headers })).json()
+    assert.strictEqual(events.events[0].status, 'failed')
+  })
+})
+
+test('stop reports what the body confirmed', async () => {
+  await withServer(async base => {
+    const stopped = await fetch(`${base}/stop`, { method: 'POST', headers })
+    const body = await stopped.json()
+    assert.strictEqual(body.outcome.status, 'cancelled')
+    assert.strictEqual(body.outcome.token, 3)
+  })
+})
+
+test('an oversized body is refused', async () => {
+  await withServer(async base => {
+    const huge = JSON.stringify({ intent: { action: 'jump', pad: 'x'.repeat(70000) } })
+    const response = await fetch(`${base}/act`, {
+      method: 'POST',
+      headers: Object.assign({ 'content-type': 'application/json' }, headers),
+      body: huge,
+    }).catch(() => ({ status: 0 }))
+    assert.notStrictEqual(response.status, 202)
+  })
+})
