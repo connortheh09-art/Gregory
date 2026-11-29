@@ -63,6 +63,67 @@ define('find_blocks', {
   },
 })
 
+define('chop', {
+  args: {
+    log: { type: 'string', default: 'oak_log', maxLength: 64 },
+    wanted: { type: 'number', default: 1 },
+    radius: { type: 'number', default: 32 },
+  },
+  timeoutMs: 180000,
+  async check(bot, args) {
+    if (itemId(bot, args.log) === null) return { ok: false, reason: 'unknown_block' }
+    if (!bot.dig) return { ok: false, reason: 'no_dig' }
+    return { ok: true }
+  },
+  async run(bot, args, context = {}) {
+    const before = bag(bot)
+    const gained = () => (bag(bot)[args.log] || 0) - (before[args.log] || 0)
+    const blockId = itemId(bot, args.log)
+    let dug = 0
+    let reason = null
+
+    while (dug < args.wanted) {
+      if (aborted(context)) return CANCELLED
+      const block = bot.findBlock({ matching: blockId, maxDistance: args.radius })
+      if (!block) { reason = 'no_more_logs'; break }
+      try {
+        if (bot.pathfinder && bot.pathfinder.goto) {
+          const { goals } = require('mineflayer-pathfinder')
+          await bot.pathfinder.goto(new goals.GoalGetToBlock(block.position.x, block.position.y, block.position.z))
+        }
+      } catch (error) {
+        reason = 'unreachable'
+        break
+      }
+      if (aborted(context)) return CANCELLED
+      try {
+        await bot.dig(block)
+      } catch (error) {
+        reason = 'dig_failed'
+        break
+      }
+      dug += 1
+      // The server hands the drop over on its own tick; give it a moment before counting.
+      await sleep(400)
+    }
+
+    const after = bag(bot)
+    const delta = {}
+    for (const name of Object.keys(after)) {
+      const change = (after[name] || 0) - (before[name] || 0)
+      if (change > 0) delta[name] = change
+    }
+    const got = gained()
+    if (got >= args.wanted) {
+      return { status: 'arrived', evidence: { verified: true, dug, gainedItems: delta } }
+    }
+    return {
+      status: 'failed',
+      evidence: { verified: false, reason: reason || 'not_enough_logs', dug, gainedItems: delta, wanted: args.wanted },
+    }
+  },
+})
+
 define('mine', {
   args: {
     ore: { type: 'string', required: true },
