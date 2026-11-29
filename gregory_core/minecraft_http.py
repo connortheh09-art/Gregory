@@ -70,12 +70,20 @@ class HttpExecutor:
         self.boot = None
         self.restarted = False
         self.last_event = 0
+        self.token_boot = {}
 
     def _note_boot(self, value):
         boot = value.get('boot') if isinstance(value, dict) else None
         if not isinstance(boot, str) or not boot:
             return
-        if self.boot is None or boot != self.boot:
+        if self.boot is None:
+            # First contact. Nothing was running before this client existed, so this is a
+            # handshake, not a restart: treating it as one killed the first action of every
+            # session as executor_restarted.
+            self.boot = boot
+            self.last_event = 0
+            return
+        if boot != self.boot:
             # A new body only has new events, so the old high-water mark is meaningless.
             # Resetting beats a cutoff: an instant outcome (jump, look) can already be in
             # the backlog when the new boot is first seen, and skipping by id would drop it.
@@ -119,6 +127,11 @@ class HttpExecutor:
         return events
 
     def start(self, intent, token):
+        if self.boot is None:
+            # Learn the body's boot before the first dispatch, so an action started now is
+            # attributed to the boot it actually ran on.
+            self.state()
+        self.token_boot[token] = self.boot
         self._call('POST', '/act', to_body(intent, token))
         return token
 
@@ -139,10 +152,11 @@ class HttpExecutor:
         if self.restarted:
             self.restarted = False
             token = gate.current()
-            # An action that finished while we were reconnecting still has its outcome in
-            # this batch. Only declare the restart killed it when nothing came back.
+            # Only an action started on the old body died with it. An action that started on
+            # this body, or one whose outcome is in this batch, must not be declared dead.
             present = any(isinstance(event, dict) and event.get('token') == token for event in events)
-            if token is not None and not present:
+            older_boot = token is not None and self.token_boot.get(token) not in (None, self.boot)
+            if token is not None and older_boot and not present:
                 try:
                     gate.report(token, {'status': 'failed', 'evidence': {'reason': 'executor_restarted'}})
                     reported.append((token, False))

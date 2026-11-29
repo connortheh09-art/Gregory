@@ -1,6 +1,6 @@
 import unittest
 
-from gregory_core.minecraft import ActionGate
+from gregory_core.minecraft import ActionGate, dispatch
 from gregory_core.minecraft_http import ExecutorRefused, HttpExecutor, to_body
 
 TOKEN = 'test-token-0123456789'
@@ -47,12 +47,13 @@ class TranslationTest(unittest.TestCase):
 
 
 class ExecutorTest(unittest.TestCase):
-    def test_start_posts_the_translated_intent(self):
-        client, transport = executor([(202, {'ok': True, 'token': 5})])
-        client.start({'action': 'jump'}, 5)
-        method, path, payload = transport.calls[0]
-        self.assertEqual((method, path), ('POST', '/act'))
-        self.assertEqual(payload, {'token': 5, 'intent': {'action': 'jump'}})
+    def test_start_learns_the_boot_then_posts_the_translated_intent(self):
+        client, transport = executor([(200, {'ok': True, 'boot': 'b1', 'state': {}}),
+                                      (202, {'ok': True, 'token': 'x:5'})])
+        client.start({'action': 'jump'}, 'x:5')
+        methods = [(call[0], call[1]) for call in transport.calls]
+        self.assertEqual(methods, [('GET', '/state'), ('POST', '/act')])
+        self.assertEqual(transport.calls[1][2], {'token': 'x:5', 'intent': {'action': 'jump'}})
 
     def test_a_refusal_is_an_error_not_a_silent_success(self):
         client, _ = executor([(400, {'ok': False, 'error': 'intent required'})])
@@ -153,12 +154,25 @@ class EpochTest(unittest.TestCase):
 
 
 class BootTest(unittest.TestCase):
-    def test_a_first_reply_starts_the_mark_at_zero(self):
+    def test_a_first_reply_is_a_handshake_not_a_restart(self):
         client, _ = executor([(200, {'ok': True, 'boot': 'b1', 'state': {}})])
         client.state()
         self.assertEqual(client.boot, 'b1')
         self.assertEqual(client.last_event, 0)
-        self.assertTrue(client.restarted)
+        self.assertFalse(client.restarted)
+
+    def test_the_first_action_of_a_session_is_not_declared_dead(self):
+        gate = ActionGate(clock=lambda: 0.0, epoch='c1')
+        client, _ = executor([
+            (200, {'ok': True, 'boot': 'b1', 'state': {}}),
+            (202, {'ok': True, 'boot': 'b1', 'token': 'c1:1'}),
+            (200, {'ok': True, 'boot': 'b1', 'events': []}),
+        ])
+        token = gate.owner_request({'action': 'follow'})
+        client.start({'action': 'follow', 'player': 'kailey_hoch'}, token)
+        self.assertEqual(client.pump(gate), [])
+        self.assertEqual(gate.status, 'running')
+        self.assertIsNotNone(gate.active)
 
     def test_a_body_restart_resets_the_mark(self):
         client, transport = executor([
@@ -183,12 +197,31 @@ class BootTest(unittest.TestCase):
 
     def test_a_restart_that_killed_the_action_reports_it_failed(self):
         gate = ActionGate(clock=lambda: 0.0, epoch='c1')
-        token = gate.owner_request({'action': 'goto'})
-        client, _ = executor([(200, {'ok': True, 'boot': 'newbody', 'events': []})])
+        client, transport = executor([
+            (200, {'ok': True, 'boot': 'b1', 'state': {}}),
+            (202, {'ok': True, 'boot': 'b1', 'token': 'c1:1'}),
+            (200, {'ok': True, 'boot': 'b2', 'state': {}}),
+            (200, {'ok': True, 'boot': 'b2', 'events': []}),
+        ])
+        token = gate.owner_request({'action': 'jump'})
+        client.start({'action': 'jump'}, token)
+        client.state()  # the body came back with a different boot id
         self.assertEqual(client.pump(gate), [(token, False)])
         self.assertEqual(gate.status, 'failed')
         self.assertEqual(gate.last['evidence']['reason'], 'executor_restarted')
         self.assertFalse(gate.verified)
+
+    def test_a_refused_start_leaves_no_active_token(self):
+        gate = ActionGate(clock=lambda: 0.0, epoch='c1')
+        client, _ = executor([
+            (200, {'ok': True, 'boot': 'b1', 'state': {}}),
+            (400, {'ok': False, 'error': 'intent required'}),
+        ])
+        with self.assertRaises(ExecutorRefused):
+            dispatch(gate, client, {'action': 'jump'})
+        self.assertIsNone(gate.current())
+        self.assertEqual(gate.status, 'failed')
+        self.assertEqual(gate.last['evidence']['reason'], 'start_refused')
 
 
 class GateIntegrationTest(unittest.TestCase):

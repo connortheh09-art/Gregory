@@ -293,9 +293,22 @@ class ActionGate:
         return (not claim) or self.verified
 
 
+def _start(gate, executor, token, intent):
+    """Start one action, and never leave the gate believing it is running when it never was."""
+    try:
+        executor.start(intent, token)
+    except Exception:
+        try:
+            gate.report(token, {'status': 'failed', 'evidence': {'reason': 'start_refused'}})
+        except ValueError:
+            pass
+        raise
+
+
 def dispatch(gate, executor, intent, *, owner=True):
     """Wire one decision to the executor. A new owner request cancels the previous one
-    first and refuses to start if that cancellation is unconfirmed; stop is immediate."""
+    first and refuses to start if that cancellation is unconfirmed; stop is immediate.
+    A start the executor refuses is recorded as a failed outcome for its own token."""
     if not isinstance(intent, dict) or intent.get('action') not in ACTIONS:
         raise ValueError('bounded intent required')
     if intent['action'] == 'follow' and not isinstance(intent.get('player'), str):
@@ -306,8 +319,8 @@ def dispatch(gate, executor, intent, *, owner=True):
         return gate.stop(executor)
     if not owner:
         token = gate.idle_request(intent)
-        executor.start(intent, token)
+        _start(gate, executor, token, intent)
         return token
     token = gate.replace(executor, intent)
-    executor.start(intent, token)
+    _start(gate, executor, token, intent)
     return token
