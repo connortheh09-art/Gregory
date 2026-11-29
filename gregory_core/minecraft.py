@@ -201,9 +201,12 @@ class ActionGate:
     """One owner request at a time. Idle never preempts. Stop is immediate. A late result
     for a token that is no longer current is discarded, never promoted to truth."""
 
-    def __init__(self, clock=None):
+    def __init__(self, clock=None, epoch=None):
         import time
         self.clock = clock or time.monotonic
+        # Tokens carry this process's boot id. Without it, a restart re-issues token 1 and a
+        # stale outcome from the previous run can be accepted as the new action's truth.
+        self.epoch = epoch if isinstance(epoch, str) and epoch else None
         self.count = 0
         self.active = None
         self.status = 'idle'
@@ -212,12 +215,15 @@ class ActionGate:
         self.discarded = 0
         self.superseded = 0
 
+    def _token(self):
+        return '{0}:{1}'.format(self.epoch, self.count) if self.epoch else self.count
+
     def current(self):
         return (self.active or {}).get('id')
 
     def owner_request(self, intent):
         self.count += 1
-        token = self.count
+        token = self._token()
         self.active = dict(id=token, intent=deepcopy(intent), owner=True, started=self.clock())
         self.status, self.verified = 'running', False
         return token

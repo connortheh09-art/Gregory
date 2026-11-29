@@ -126,6 +126,10 @@ async function mineOre(bot, kind, { wanted = 3, radius = 32, maxBlocks = 16, sho
         bot.on('goal_reached', done)
       }).catch(() => {})
     }
+    // Walking is an await too: the caller may have abandoned the turn on the way there.
+    if (shouldStop && shouldStop()) {
+      return { status: 'cancelled', evidence: { verified: false, reason: 'aborted', attempted } }
+    }
     try {
       await bot.dig(block)
     } catch (error) {

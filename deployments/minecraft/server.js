@@ -4,6 +4,7 @@
 // sees the truth instead of a gap.
 
 const http = require('node:http')
+const crypto = require('node:crypto')
 
 const MAX_BODY = 64 * 1024
 
@@ -48,6 +49,10 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
   if (!runner || typeof stateOf !== 'function') throw new Error('runner and stateOf required')
   if (typeof token !== 'string' || token.length < 16) throw new Error('bounded token required')
 
+  // A restart must be visible to the other side, or a stale backlog reads as new truth.
+  const bootId = crypto.randomBytes(8).toString('hex')
+  const reply = (res, status, payload) => send(res, status, Object.assign({ boot: bootId }, payload))
+
   const outcomes = []
   let nextId = 1
 
@@ -81,31 +86,31 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${host}`)
-    if (!authorised(req)) return send(res, 401, { ok: false, error: 'unauthorised' })
+    if (!authorised(req)) return reply(res, 401, { ok: false, error: 'unauthorised' })
 
     try {
       if (req.method === 'GET' && url.pathname === '/state') {
-        return send(res, 200, { ok: true, state: stateOf(), action: runner.current() })
+        return reply(res, 200, { ok: true, state: stateOf(), action: runner.current() })
       }
       if (req.method === 'GET' && url.pathname === '/outcomes') {
         const since = Number(url.searchParams.get('since') || 0)
-        return send(res, 200, { ok: true, events: outcomes.filter(e => e.id > since) })
+        return reply(res, 200, { ok: true, events: outcomes.filter(e => e.id > since) })
       }
       if (req.method === 'POST' && url.pathname === '/act') {
         const body = await readJson(req)
-        if (!body || !body.intent) return send(res, 400, { ok: false, error: 'intent required' })
-        const id = typeof body.token === 'number' ? body.token : nextId
+        if (!body || !body.intent) return reply(res, 400, { ok: false, error: 'intent required' })
+        const id = (typeof body.token === 'number' || typeof body.token === 'string') ? body.token : nextId
         dispatch(body.intent, id)
-        return send(res, 202, { ok: true, token: id })
+        return reply(res, 202, { ok: true, token: id })
       }
       if (req.method === 'POST' && url.pathname === '/stop') {
         const outcome = runner.stop()
         record(Object.assign({ source: 'stop' }, outcome))
-        return send(res, 200, { ok: true, outcome })
+        return reply(res, 200, { ok: true, outcome })
       }
-      return send(res, 404, { ok: false, error: 'no route' })
+      return reply(res, 404, { ok: false, error: 'no route' })
     } catch (error) {
-      return send(res, 400, { ok: false, error: String((error && error.message) || error) })
+      return reply(res, 400, { ok: false, error: String((error && error.message) || error) })
     }
   })
   server.on('clientError', (err, socket) => socket.destroy())

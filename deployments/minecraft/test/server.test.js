@@ -35,6 +35,23 @@ async function withServer(fn) {
 
 const headers = { authorization: `Bearer ${TOKEN}` }
 
+test('every reply carries a boot id and string tokens survive', async () => {
+  await withServer(async base => {
+    const state = await (await fetch(`${base}/state`, { headers })).json()
+    assert.match(state.boot, /^[0-9a-f]{16}$/)
+    const act = await (await fetch(`${base}/act`, {
+      method: 'POST',
+      headers: Object.assign({ 'content-type': 'application/json' }, headers),
+      body: JSON.stringify({ token: 'core7:4', intent: { action: 'jump' } }),
+    })).json()
+    assert.strictEqual(act.boot, state.boot)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const outcomes = await (await fetch(`${base}/outcomes?since=0`, { headers })).json()
+    assert.strictEqual(outcomes.boot, state.boot)
+    assert.strictEqual(outcomes.events[0].token, 'core7:4')
+  })
+})
+
 test('state needs the bearer token', async () => {
   await withServer(async base => {
     const denied = await fetch(`${base}/state`)

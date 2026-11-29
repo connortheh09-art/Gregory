@@ -67,7 +67,29 @@ class HttpExecutor:
         self.token = token
         self.timeout = timeout
         self.transport = transport or self._urllib
+        self.boot = None
         self.last_event = 0
+
+    def _skip_backlog(self):
+        """Adopt the body's current high-water mark without replaying it.
+
+        A restarted body hands out low event ids again; a restarted Core hands out low
+        tokens again. Either way the old backlog is not evidence about this run.
+        """
+        status, value = self.transport('GET', '/outcomes?since=0', None)
+        if status != 200 or not isinstance(value, dict):
+            return
+        ids = [e['id'] for e in (value.get('events') or [])
+               if isinstance(e, dict) and isinstance(e.get('id'), int)]
+        self.last_event = max(ids) if ids else 0
+
+    def _note_boot(self, value):
+        boot = value.get('boot') if isinstance(value, dict) else None
+        if not isinstance(boot, str) or not boot:
+            return
+        if self.boot is None or boot != self.boot:
+            self.boot = boot
+            self._skip_backlog()
 
     def _urllib(self, method, path, payload):
         data = None if payload is None else json.dumps(payload).encode('utf-8')
@@ -89,6 +111,7 @@ class HttpExecutor:
         if not isinstance(value, dict) or value.get('ok') is not True:
             reason = (value or {}).get('error') if isinstance(value, dict) else 'malformed reply'
             raise ExecutorRefused(str(reason or 'executor refused'))
+        self._note_boot(value)
         return value
 
     def state(self):
@@ -96,7 +119,8 @@ class HttpExecutor:
 
     def outcomes(self, since=None):
         since = self.last_event if since is None else since
-        events = self._call('GET', '/outcomes?since=' + str(int(since))).get('events') or []
+        value = self._call('GET', '/outcomes?since=' + str(int(since)))
+        events = value.get('events') or []
         for event in events:
             if isinstance(event, dict) and isinstance(event.get('id'), int):
                 self.last_event = max(self.last_event, event['id'])

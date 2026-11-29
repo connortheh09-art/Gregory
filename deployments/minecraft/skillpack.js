@@ -118,6 +118,7 @@ define('craft', {
     // needs one batch for 4 wanted, not four.
     const perCraft = (recipe.result && recipe.result.count) || 1
     const batches = Math.ceil(args.count / perCraft)
+    if (aborted(context)) return CANCELLED
     const before = bag(bot)
     await bot.craft(recipe, batches, table)
     const gained = (bag(bot)[args.item] || 0) - (before[args.item] || 0)
@@ -168,17 +169,31 @@ define('smelt', {
 
     const before = bag(bot)
     const furnace = await bot.openFurnace(furnaceBlock)
+    let loaded = false
     try {
+      // The await above can outlive the turn. Recheck before every mutation, and say plainly
+      // what was already in the furnace when we stopped caring.
+      if (aborted(context)) {
+        return { status: 'cancelled', evidence: { verified: false, reason: 'aborted', opened: true, input_loaded: false } }
+      }
       await furnace.putInput(itemId(bot, source), null, args.count)
+      loaded = true
+      if (aborted(context)) {
+        return { status: 'cancelled', evidence: { verified: false, reason: 'aborted', opened: true, input_loaded: true } }
+      }
       await furnace.putFuel(itemId(bot, fuel.name), null, fuel.count)
       const deadline = Date.now() + 45000
       while (Date.now() < deadline) {
-        if (aborted(context)) return CANCELLED
+        if (aborted(context)) {
+          return { status: 'cancelled', evidence: { verified: false, reason: 'aborted', opened: true, input_loaded: loaded, fuel_loaded: true } }
+        }
         const output = furnace.outputItem ? furnace.outputItem() : null
         if (output && output.count >= args.count) break
         await sleep(500)
       }
-      if (aborted(context)) return CANCELLED
+      if (aborted(context)) {
+        return { status: 'cancelled', evidence: { verified: false, reason: 'aborted', opened: true, input_loaded: loaded, fuel_loaded: true } }
+      }
       await furnace.takeOutput()
     } finally {
       await furnace.close()
@@ -214,6 +229,8 @@ define('toss', {
     // Face the recipient when we know where they are, so the drop lands near them.
     if (context.target && bot.entity && bot.lookAt) {
       try { await bot.lookAt(context.target.offset(0, 1.6, 0), true) } catch (error) { /* aim is best effort */ }
+      // lookAt is an await: the turn may have been abandoned while we were turning.
+      if (aborted(context)) return CANCELLED
     }
     await bot.toss(itemId(bot, args.item), null, args.count)
     const lost = (before[args.item] || 0) - (bag(bot)[args.item] || 0)

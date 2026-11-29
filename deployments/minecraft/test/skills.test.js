@@ -225,6 +225,38 @@ test('smelt refuses before opening a furnace it cannot fuel', async () => {
   assert.strictEqual(opened, 0)
 })
 
+test('a furnace that opens after the deadline is never loaded', async () => {
+  let mutations = 0
+  const bot = fakeBot({ bag: [{ name: 'raw_iron', count: 2 }, { name: 'coal', count: 2 }] })
+  bot.findBlock = () => ({ name: 'furnace' })
+  bot.openFurnace = async () => {
+    await new Promise(resolve => setTimeout(resolve, 80))
+    return {
+      putInput: async () => { mutations += 1 },
+      putFuel: async () => { mutations += 1 },
+      outputItem: () => ({ count: 2 }),
+      takeOutput: async () => { mutations += 1 },
+      close: async () => {},
+    }
+  }
+  const outcome = await invoke(bot, 'smelt', { item: 'iron_ingot', count: 2 }, { timeoutMs: 20 })
+  await new Promise(resolve => setTimeout(resolve, 140))
+  assert.strictEqual(outcome.status, 'timed_out')
+  assert.strictEqual(mutations, 0, 'no input or fuel may be loaded after the deadline')
+})
+
+test('a toss abandoned while turning does not drop the item', async () => {
+  let tossed = 0
+  const bot = fakeBot({ bag: [{ name: 'iron_ingot', count: 3 }] })
+  bot.toss = async () => { tossed += 1 }
+  bot.lookAt = () => new Promise(resolve => setTimeout(resolve, 80))
+  const target = { offset: () => ({ x: 0, y: 64, z: 0 }) }
+  const outcome = await invoke(bot, 'toss', { item: 'iron_ingot', count: 1 }, { timeoutMs: 20, target })
+  await new Promise(resolve => setTimeout(resolve, 140))
+  assert.strictEqual(outcome.status, 'timed_out')
+  assert.strictEqual(tossed, 0)
+})
+
 test('inventory is a plain verified read', async () => {
   const outcome = await invoke(fakeBot({ bag: [{ name: 'coal', count: 2 }] }), 'inventory', {})
   assert.deepStrictEqual(outcome.evidence.items, { coal: 2 })

@@ -99,11 +99,12 @@ async function invoke(bot, id, args = {}, context = {}) {
   const controller = new AbortController()
   const signal = controller.signal
   const runContext = Object.assign({}, context, { signal })
+  const budget = Number.isFinite(context && context.timeoutMs) ? context.timeoutMs : skill.timeoutMs
   let outcome
   try {
     outcome = await withTimeout(
       Promise.resolve(skill.run(bot, clean, runContext)),
-      skill.timeoutMs,
+      budget,
       () => {
         controller.abort()
         return { status: 'timed_out', evidence: { verified: false, reason: 'timeout' } }

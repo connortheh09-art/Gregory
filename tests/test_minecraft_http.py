@@ -117,6 +117,52 @@ class PumpTest(unittest.TestCase):
         self.assertEqual(transport.calls[1][1], '/outcomes?since=4')
 
 
+class EpochTest(unittest.TestCase):
+    def test_tokens_carry_the_core_boot_epoch(self):
+        gate = ActionGate(clock=lambda: 0.0, epoch='bootA')
+        self.assertEqual(gate.owner_request({'action': 'jump'}), 'bootA:1')
+        self.assertEqual(gate.current(), 'bootA:1')
+
+    def test_a_restart_cannot_accept_the_previous_run_token(self):
+        old = ActionGate(clock=lambda: 0.0, epoch='bootA')
+        old.owner_request({'action': 'jump'})
+        new = ActionGate(clock=lambda: 0.0, epoch='bootB')
+        new.owner_request({'action': 'jump'})
+        self.assertFalse(new.report('bootA:1', {'status': 'arrived', 'evidence': {}}))
+        self.assertEqual(new.discarded, 1)
+        self.assertTrue(new.report('bootB:1', {'status': 'arrived', 'evidence': {}}))
+
+
+class BootTest(unittest.TestCase):
+    def test_the_first_reply_skips_the_existing_backlog(self):
+        client, transport = executor([
+            (200, {'ok': True, 'boot': 'b1', 'state': {}}),
+            (200, {'ok': True, 'boot': 'b1', 'events': [{'id': 5}, {'id': 9}]}),
+            (200, {'ok': True, 'boot': 'b1', 'events': []}),
+        ])
+        client.state()
+        self.assertEqual(client.boot, 'b1')
+        self.assertEqual(client.last_event, 9)
+        client.outcomes()
+        self.assertEqual([c[1] for c in transport.calls], ['/state', '/outcomes?since=0', '/outcomes?since=9'])
+
+    def test_a_body_restart_resets_the_high_water_mark(self):
+        client, transport = executor([
+            (200, {'ok': True, 'boot': 'b1', 'state': {}}),
+            (200, {'ok': True, 'boot': 'b1', 'events': [{'id': 40}]}),
+            (200, {'ok': True, 'boot': 'b2', 'state': {}}),
+            (200, {'ok': True, 'boot': 'b2', 'events': [{'id': 1}]}),
+            (200, {'ok': True, 'boot': 'b2', 'events': [{'id': 2}]}),
+        ])
+        client.state()
+        self.assertEqual(client.last_event, 40)
+        client.state()
+        self.assertEqual(client.boot, 'b2')
+        self.assertEqual(client.last_event, 1)
+        client.outcomes()
+        self.assertEqual(transport.calls[-1][1], '/outcomes?since=1')
+
+
 class GateIntegrationTest(unittest.TestCase):
     def test_stop_is_believed_only_when_the_body_confirms(self):
         client, _ = executor([(200, {'ok': True, 'outcome': {'token': 3, 'status': 'cancelled'}})])
