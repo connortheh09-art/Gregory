@@ -4,10 +4,10 @@
 
 const { define } = require('./skills')
 const { countBag, bestPickaxe, mineOre, ORES } = require('./mine')
-const { isFuel, fuelIn } = require('./fuel')
+const { fuelIn, fuelCapacity, pickFuel } = require('./fuel')
+const { SMELT } = require('./prereq')
 
 const FURNACE_BLOCKS = ['furnace', 'blast_furnace']
-const SMELT_FUEL_PER_ITEM = 1 // one coal smelts eight, but fuel math stays conservative
 
 function bag(bot) {
   return countBag(bot)
@@ -28,6 +28,12 @@ function nearby(bot, names, maxDistance = 4) {
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
+
+function aborted(context) {
+  return !!(context && context.signal && context.signal.aborted)
+}
+
+const CANCELLED = { status: 'cancelled', evidence: { verified: false, reason: 'aborted' } }
 
 define('inventory', {
   args: {},
@@ -68,8 +74,21 @@ define('mine', {
     if (bestPickaxe(bot) < 1) return { ok: false, reason: 'no_pickaxe' }
     return { ok: true }
   },
-  async run(bot, args) {
-    return mineOre(bot, args.ore, { wanted: args.wanted })
+  async run(bot, args, context = {}) {
+    const before = bag(bot)
+    // mineOre owns the digging loop; ask it to stop between blocks if the turn was abandoned.
+    const outcome = await mineOre(bot, args.ore, {
+      wanted: args.wanted,
+      shouldStop: () => aborted(context),
+    })
+    if (outcome.status === 'cancelled') return CANCELLED
+    const after = bag(bot)
+    const delta = {}
+    for (const name of Object.keys(after)) {
+      const gained = (after[name] || 0) - (before[name] || 0)
+      if (gained > 0) delta[name] = gained
+    }
+    return { status: outcome.status, evidence: Object.assign({}, outcome.evidence, { gainedItems: delta }) }
   },
 })
 
@@ -84,22 +103,27 @@ define('craft', {
     if (id === null) return { ok: false, reason: 'unknown_item' }
     if (!bot.recipesFor) return { ok: false, reason: 'no_recipe_lookup' }
     const table = nearby(bot, ['crafting_table'], 4)
-    const recipes = bot.recipesFor(id, null, args.count, table)
+    const recipes = bot.recipesFor(id, null, 1, table)
     if (!recipes.length) {
       return { ok: false, reason: table ? 'recipe_unavailable' : 'no_crafting_table_nearby' }
     }
     return { ok: true }
   },
   async run(bot, args, context = {}) {
+    if (aborted(context)) return CANCELLED
     const id = itemId(bot, args.item)
     const table = context.table !== undefined ? context.table : nearby(bot, ['crafting_table'], 4)
-    const recipe = bot.recipesFor(id, null, args.count, table)[0]
+    const recipe = bot.recipesFor(id, null, 1, table)[0]
+    // bot.craft takes the number of crafts, not the number of items. A recipe that yields 4
+    // needs one batch for 4 wanted, not four.
+    const perCraft = (recipe.result && recipe.result.count) || 1
+    const batches = Math.ceil(args.count / perCraft)
     const before = bag(bot)
-    await bot.craft(recipe, args.count, table)
+    await bot.craft(recipe, batches, table)
     const gained = (bag(bot)[args.item] || 0) - (before[args.item] || 0)
     return {
       status: 'arrived',
-      evidence: { verified: gained >= args.count, gained, wanted: args.count, usedTable: !!table },
+      evidence: { verified: gained >= args.count, gained, wanted: args.count, batches, perCraft, usedTable: !!table },
     }
   },
 })
@@ -112,46 +136,63 @@ define('smelt', {
   timeoutMs: 120000,
   async check(bot, args) {
     if (itemId(bot, args.item) === null) return { ok: false, reason: 'unknown_item' }
+    const source = SMELT[args.item] && SMELT[args.item].from
+    if (!source) return { ok: false, reason: 'no_smelt_recipe' }
     const furnace = nearby(bot, FURNACE_BLOCKS, 4)
     if (!furnace) return { ok: false, reason: 'no_furnace_nearby' }
     const have = bag(bot)
-    if (!fuelIn(have)) return { ok: false, reason: 'no_fuel' }
+    if ((have[source] || 0) < args.count) {
+      return { ok: false, reason: 'not_enough_input', have: have[source] || 0, need: args.count }
+    }
+    // Enough fuel is checked before the furnace is opened, not after the input is loaded.
+    if (!pickFuel(have, args.count)) {
+      return { ok: false, reason: 'not_enough_fuel', need: args.count, capacity: fuelCapacity(have) }
+    }
     return { ok: true, furnace }
   },
   async run(bot, args, context = {}) {
-    const inputName = args.item.endsWith('_ingot') ? `raw_${args.item.slice(0, -6)}` : null
-    if (!inputName || itemId(bot, inputName) === null) {
-      return { status: 'failed', evidence: { verified: false, reason: 'no_smelt_source' } }
-    }
+    if (aborted(context)) return CANCELLED
+    const source = SMELT[args.item] && SMELT[args.item].from
+    if (!source) return { status: 'failed', evidence: { verified: false, reason: 'no_smelt_recipe' } }
     const furnaceBlock = context.furnace || nearby(bot, FURNACE_BLOCKS, 4)
     if (!furnaceBlock) return { status: 'failed', evidence: { verified: false, reason: 'no_furnace_nearby' } }
+
     const have = bag(bot)
-    if ((have[inputName] || 0) < args.count) {
-      return { status: 'failed', evidence: { verified: false, reason: 'not_enough_input', have: have[inputName] || 0 } }
+    if ((have[source] || 0) < args.count) {
+      return { status: 'failed', evidence: { verified: false, reason: 'not_enough_input', have: have[source] || 0 } }
+    }
+    const fuel = pickFuel(have, args.count)
+    if (!fuel) {
+      return { status: 'failed', evidence: { verified: false, reason: 'not_enough_fuel', capacity: fuelCapacity(have) } }
     }
 
     const before = bag(bot)
     const furnace = await bot.openFurnace(furnaceBlock)
     try {
-      await furnace.putInput(itemId(bot, inputName), null, args.count)
-      const fuelName = fuelIn(bag(bot))
-      if (!fuelName) return { status: 'failed', evidence: { verified: false, reason: 'no_fuel' } }
-      await furnace.putFuel(itemId(bot, fuelName), null, SMELT_FUEL_PER_ITEM * args.count)
+      await furnace.putInput(itemId(bot, source), null, args.count)
+      await furnace.putFuel(itemId(bot, fuel.name), null, fuel.count)
       const deadline = Date.now() + 45000
       while (Date.now() < deadline) {
+        if (aborted(context)) return CANCELLED
         const output = furnace.outputItem ? furnace.outputItem() : null
         if (output && output.count >= args.count) break
-        await sleep(1000)
+        await sleep(500)
       }
+      if (aborted(context)) return CANCELLED
       await furnace.takeOutput()
     } finally {
       await furnace.close()
     }
+
     const after = bag(bot)
     const gained = (after[args.item] || 0) - (before[args.item] || 0)
     return {
       status: 'arrived',
-      evidence: { verified: gained >= args.count, gained, wanted: args.count, from: inputName },
+      evidence: {
+        verified: gained >= args.count,
+        gained, wanted: args.count, from: source,
+        fuel: fuel.name, fuelUsed: fuel.count,
+      },
     }
   },
 })
@@ -168,6 +209,7 @@ define('toss', {
     return { ok: true }
   },
   async run(bot, args, context = {}) {
+    if (aborted(context)) return CANCELLED
     const before = bag(bot)
     // Face the recipient when we know where they are, so the drop lands near them.
     if (context.target && bot.entity && bot.lookAt) {

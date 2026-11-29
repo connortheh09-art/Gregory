@@ -95,7 +95,7 @@ function findOre(bot, kind, { radius = 32, count = 16 } = {}) {
  * Returns {status, evidence:{gained, attempted, reason}} and never claims a drop it
  * did not count.
  */
-async function mineOre(bot, kind, { wanted = 3, radius = 32, maxBlocks = 16 } = {}) {
+async function mineOre(bot, kind, { wanted = 3, radius = 32, maxBlocks = 16, shouldStop = null } = {}) {
   const names = ORES[kind]
   if (!names) throw new Error(`unknown ore ${kind}`)
   const needed = Math.min(...names.map(n => NEEDS_TIER[n] || 0))
@@ -108,6 +108,11 @@ async function mineOre(bot, kind, { wanted = 3, radius = 32, maxBlocks = 16 } = 
   const before = countBag(bot)
   let attempted = 0
   for (const target of targets) {
+    // Stop between blocks when the turn has been abandoned; never keep digging for a
+    // caller that already gave up.
+    if (shouldStop && shouldStop()) {
+      return { status: 'cancelled', evidence: { verified: false, reason: 'aborted', attempted } }
+    }
     if (gain(before, countBag(bot), kind) >= wanted) break
     const block = bot.blockAt ? bot.blockAt(target) : null
     if (!block) continue

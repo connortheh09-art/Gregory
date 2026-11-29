@@ -19,7 +19,7 @@ const SMELT = {
 
 const EASY_ORDER = ['cobblestone', 'stone', 'oak_planks', 'stick', 'iron_ingot', 'cobbled_deepslate']
 
-const { isFuel, fuelIn } = require('./fuel')
+const { isFuel, fuelIn, fuelCapacity, pickFuel } = require('./fuel')
 
 function itemName(data, id) {
   const item = data.items[id]
@@ -122,7 +122,10 @@ function planItem(data, name, have = {}, count = 1, opts = {}) {
     const missingRaw = Math.max(0, short - rawHave)
     if (missingRaw) { plan.short[smelt.from] = missingRaw; plan.had[smelt.from] = rawHave }
     if (!opts.furnace) { plan.needsFurnace = true; plan.unmet.push('furnace') }
-    if (!plan.fuel) plan.unmet.push('fuel')
+    // Enough fuel, not merely some: a stick smelts half an item, bamboo a quarter. The fuel
+    // has to cover every ingot still needed, including the ones worth of raw ore not yet mined.
+    const toSmelt = short
+    if (toSmelt > 0 && !pickFuel(have, toSmelt)) plan.unmet.push('fuel')
     return finish(plan)
   }
 
@@ -143,7 +146,11 @@ function planItem(data, name, have = {}, count = 1, opts = {}) {
     }
     if (smeltIngredient) {
       if (!opts.furnace) { plan.needsFurnace = true; plan.unmet.push('furnace') }
-      if (!plan.fuel) plan.unmet.push('fuel')
+      let toSmelt = 0
+      for (const [ingredient, missing] of Object.entries(plan.short)) {
+        if (SMELT[ingredient]) toSmelt += missing
+      }
+      if (toSmelt > 0 && !pickFuel(have, toSmelt)) plan.unmet.push('fuel')
     }
     return finish(plan)
   }

@@ -80,20 +80,34 @@ async function invoke(bot, id, args = {}, context = {}) {
   } catch (error) {
     return { status: 'failed', skill: id, evidence: { verified: false, reason: 'check_threw', error: error.message } }
   }
-  if (check && check.ok === false) {
+  // Fail closed: a check has to say yes explicitly. A check that returns nothing, or a truthy
+  // object without ok, does not authorise the skill to touch the world.
+  if (!check || check.ok !== true) {
     return {
       status: 'failed', skill: id,
-      evidence: { verified: false, reason: check.reason || 'precondition_unmet', missing: check.missing || [] },
+      evidence: {
+        verified: false,
+        reason: (check && check.reason) || 'precondition_unmet',
+        missing: (check && check.missing) || [],
+      },
     }
   }
 
   const started = Date.now()
+  // A timeout must stop the work, not just stop listening to it. The signal is handed to the
+  // skill so it can refuse to take another step after the turn has been abandoned.
+  const controller = new AbortController()
+  const signal = controller.signal
+  const runContext = Object.assign({}, context, { signal })
   let outcome
   try {
     outcome = await withTimeout(
-      Promise.resolve(skill.run(bot, clean, context)),
+      Promise.resolve(skill.run(bot, clean, runContext)),
       skill.timeoutMs,
-      () => ({ status: 'timed_out', evidence: { verified: false, reason: 'timeout' } }),
+      () => {
+        controller.abort()
+        return { status: 'timed_out', evidence: { verified: false, reason: 'timeout' } }
+      },
     )
   } catch (error) {
     return {

@@ -1,31 +1,68 @@
 'use strict'
-// One fuel list, shared by the planner and the executor. Two lists drifted apart once
-// already (prereq demanded coal while skillpack accepted charcoal), which is exactly how a
-// plan and the action it authorises start disagreeing.
+// One fuel table, shared by the planner and the executor. Burn values are items smelted per
+// unit of fuel, so "how much fuel" is arithmetic instead of a guess.
+//
+// Nether wood is deliberately absent: crimson and warped planks, stems and hyphae are
+// fireproof and the furnace refuses them. Listing them made the plan say "ready" and the
+// smelt fail only after the 120 s timeout.
 
-const FUEL_ITEMS = new Set([
-  'coal', 'charcoal', 'coal_block', 'stick', 'bamboo',
-  'oak_planks', 'spruce_planks', 'birch_planks', 'jungle_planks',
-  'acacia_planks', 'dark_oak_planks', 'mangrove_planks', 'cherry_planks',
-  'pale_oak_planks', 'bamboo_planks', 'crimson_planks', 'warped_planks',
-  'oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log',
-  'dark_oak_log', 'mangrove_log', 'cherry_log', 'pale_oak_log',
-  'oak_wood', 'spruce_wood', 'birch_wood', 'jungle_wood', 'acacia_wood',
-  'dark_oak_wood', 'mangrove_wood', 'cherry_wood',
-  'stripped_oak_log', 'stripped_spruce_log', 'stripped_birch_log',
-  'stripped_jungle_log', 'stripped_acacia_log', 'stripped_dark_oak_log',
-  'stripped_mangrove_log', 'stripped_cherry_log', 'stripped_pale_oak_log',
-])
+const BURN_EXPLICIT = {
+  coal: 8,
+  charcoal: 8,
+  coal_block: 80,
+  stick: 0.5,
+  bamboo: 0.25,
+  ladder: 1.5,
+  crafting_table: 1.5,
+  sapling: 0.5,
+}
+
+// Overworld wood only. `bamboo_planks` is real wood-like fuel; bamboo stems are not.
+const OVERWORLD = '(?:oak|spruce|birch|jungle|acacia|dark_oak|mangrove|cherry|pale_oak|bamboo)'
+const WOOD = new RegExp(`^(?:stripped_)?${OVERWORLD}_(?:planks|log|wood)$`)
+
+function burnValue(name) {
+  if (typeof name !== 'string') return 0
+  if (Object.prototype.hasOwnProperty.call(BURN_EXPLICIT, name)) return BURN_EXPLICIT[name]
+  if (WOOD.test(name)) return 1.5
+  return 0
+}
 
 function isFuel(name) {
-  if (typeof name !== 'string') return false
-  if (FUEL_ITEMS.has(name)) return true
-  return /(_planks|_log|_wood|_stem|_hyphae)$/.test(name)
+  return burnValue(name) > 0
 }
 
-/** The first fuel the bag actually holds, or null. */
+/** Highest-value fuel the bag holds, or null. */
 function fuelIn(holdings) {
-  return Object.keys(holdings || {}).find(isFuel) || null
+  const names = Object.keys(holdings || {}).filter(name => isFuel(name) && (holdings[name] || 0) > 0)
+  return names.sort((a, b) => burnValue(b) - burnValue(a))[0] || null
 }
 
-module.exports = { FUEL_ITEMS, isFuel, fuelIn }
+/** How many items the whole bag's fuel could smelt. */
+function fuelCapacity(holdings) {
+  let total = 0
+  for (const [name, count] of Object.entries(holdings || {})) {
+    total += burnValue(name) * (count || 0)
+  }
+  return total
+}
+
+/** How many units of this fuel are needed for `items`, rounded up. */
+function fuelNeeded(items, name) {
+  const value = burnValue(name)
+  return value > 0 ? Math.ceil(items / value) : Infinity
+}
+
+/** The cheapest sufficient fuel stack for `items`, or null when the bag cannot cover it. */
+function pickFuel(holdings, items) {
+  const names = Object.keys(holdings || {})
+    .filter(name => isFuel(name) && (holdings[name] || 0) > 0)
+    .sort((a, b) => burnValue(b) - burnValue(a))
+  for (const name of names) {
+    const count = Math.ceil(items / burnValue(name))
+    if ((holdings[name] || 0) >= count) return { name, count, items }
+  }
+  return null
+}
+
+module.exports = { BURN_EXPLICIT, burnValue, isFuel, fuelIn, fuelCapacity, fuelNeeded, pickFuel }

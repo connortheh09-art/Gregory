@@ -5,7 +5,7 @@ const { define, invoke, list, validate } = require('../skills')
 require('../skillpack')
 
 function fakeBot({ bag = [], blocks = {}, craft = null, furnace = null } = {}) {
-  const names = ['iron_ingot', 'raw_iron', 'coal', 'crafting_table', 'furnace', 'bucket', 'stone_pickaxe']
+  const names = ['iron_ingot', 'raw_iron', 'coal', 'crafting_table', 'furnace', 'bucket', 'stone_pickaxe', 'stick']
   const itemsByName = {}
   names.forEach((name, index) => { itemsByName[name] = { id: index + 1 } })
   const bot = {
@@ -169,6 +169,60 @@ test('the planner and the skill read the same fuel list', () => {
     assert.ok(plannerFuel(name), `${name} should be fuel`)
   }
   assert.ok(!plannerFuel('iron_ingot'))
+})
+
+test('a skill whose check says nothing is not allowed to run', async () => {
+  define('silent_check', {
+    args: {},
+    check: async () => undefined,
+    run: async () => { throw new Error('should never run') },
+  })
+  const outcome = await invoke(fakeBot(), 'silent_check', {})
+  assert.strictEqual(outcome.status, 'failed')
+  assert.strictEqual(outcome.evidence.reason, 'precondition_unmet')
+})
+
+test('a timeout aborts the work instead of only ignoring it', async () => {
+  let sawAbort = false
+  define('long_job', {
+    args: {},
+    timeoutMs: 20,
+    check: async () => ({ ok: true }),
+    run: async (bot, args, context) => {
+      await new Promise(resolve => setTimeout(resolve, 60))
+      sawAbort = !!(context.signal && context.signal.aborted)
+      return { status: 'arrived', evidence: { verified: true } }
+    },
+  })
+  const outcome = await invoke(fakeBot(), 'long_job', {})
+  assert.strictEqual(outcome.status, 'timed_out')
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.strictEqual(sawAbort, true)
+})
+
+test('craft asks for batches, not items', async () => {
+  const calls = []
+  const bot = fakeBot({ bag: [{ name: 'stick', count: 0 }] })
+  bot.recipesFor = () => [{ id: 1, result: { id: 1, count: 4 } }]
+  bot.craft = async (recipe, batches) => {
+    calls.push(batches)
+    bot.inventory.items = () => [{ name: 'stick', count: batches * 4 }]
+  }
+  const outcome = await invoke(bot, 'craft', { item: 'stick', count: 4 })
+  assert.deepStrictEqual(calls, [1])
+  assert.strictEqual(outcome.evidence.batches, 1)
+  assert.strictEqual(outcome.evidence.verified, true)
+})
+
+test('smelt refuses before opening a furnace it cannot fuel', async () => {
+  let opened = 0
+  const bot = fakeBot({ bag: [{ name: 'raw_iron', count: 4 }, { name: 'stick', count: 1 }] })
+  bot.findBlock = () => ({ name: 'furnace' })
+  bot.openFurnace = async () => { opened += 1; throw new Error('should not open') }
+  const outcome = await invoke(bot, 'smelt', { item: 'iron_ingot', count: 4 })
+  assert.strictEqual(outcome.status, 'failed')
+  assert.strictEqual(outcome.evidence.reason, 'not_enough_fuel')
+  assert.strictEqual(opened, 0)
 })
 
 test('inventory is a plain verified read', async () => {
