@@ -25,9 +25,13 @@ const RADIUS = Number(process.env.BODY_RADIUS || 32)
 
 const log = (...args) => console.log(new Date().toISOString(), ...args)
 
-if (SECRET.length < 16) {
-  log('FATAL BODY_TOKEN of at least 16 characters required')
-  process.exit(2)
+// Only a process that serves HTTP needs the token. Probes import these helpers just to log in,
+// so the check belongs in main() rather than at module load.
+function requireSecret() {
+  if (SECRET.length < 16) {
+    log('FATAL BODY_TOKEN of at least 16 characters required')
+    process.exit(2)
+  }
 }
 
 // The token file is live credentials: read it, never print it.
@@ -67,6 +71,7 @@ function authFor(accessToken, profile, profileKeys) {
 }
 
 async function main() {
+  requireSecret()
   const { accessToken, profile } = loadToken()
   const profileKeys = await profileKeysFor(accessToken)
   log('certs exp=' + profileKeys.expiresOn.toISOString() + ' pk=yes sigV2len=' +
