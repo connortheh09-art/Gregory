@@ -34,9 +34,14 @@ async function run() {
     log('SPAWN', JSON.stringify(bot.entity.position))
     const mv = bot.pathfinder.movements
     log('[movements] canDig=' + mv.canDig + ' allowParkour=' + mv.allowParkour)
+    if (bot.waitForChunksToLoad) { try { await bot.waitForChunksToLoad() } catch (e) {} }
     const oakLog = bot.registry.blocksByName.oak_log.id
-    const found = bot.findBlocks({ matching: oakLog, maxDistance: 96, count: 8 })
-    log('candidates=' + found.length)
+    let found = []
+    for (let i = 0; i < 5 && found.length === 0; i += 1) {
+      if (i > 0) { await new Promise(r => setTimeout(r, 3000)) }
+      found = bot.findBlocks({ matching: oakLog, maxDistance: 96, count: 8 })
+      log('scan ' + i + ' candidates=' + found.length)
+    }
     if (!found.length) { process.exit(0) }
     const block = bot.blockAt(found[0])
     log('target', JSON.stringify(found[0]))
