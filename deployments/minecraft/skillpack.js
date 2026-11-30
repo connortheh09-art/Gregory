@@ -280,11 +280,15 @@ define('craft', {
     await bot.craft(recipe, batches, table)
     const snapshotAfter = craftSnapshot(bot)
     // The local prediction and the server's own update are different facts; wait for the latter.
-    await sleep(900)
-    const snapshotSettled = craftSnapshot(bot)
+    // Only worth waiting when there is a real inventory behind it.
+    let snapshotSettled = snapshotAfter
+    if (bot.inventory && bot.inventory.slots) {
+      await sleep(900)
+      snapshotSettled = craftSnapshot(bot)
+    }
     const afterIds = snapshotSettled.bag
     const gained = (bag(bot)[args.item] || 0) - (before[args.item] || 0)
-    const delta = idDelta(beforeIds, afterIds)
+    const delta = idDelta(snapshotBefore.bag, afterIds)
     for (const key of Object.keys(delta)) delta[key].name = itemName(bot, Number(key))
     const ingredients = (recipe.ingredients || []).map(i => ({
       id: i.id, name: itemName(bot, i.id), count: i.count,
