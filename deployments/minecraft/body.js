@@ -115,11 +115,15 @@ async function main() {
       const travel = new Movements(bot)
       travel.scafoldingBlocks = []
       travel.allow1by1towers = false
+      // Water is where he stops: the repeatable stall sits at (209.6, 62.6, 210.7) with water at his
+      // feet and a one-block bank to the south. Make a pond expensive enough that the path goes round.
+      // Climbing out of water properly is a separate fix; the 5 s stall detector covers the rest.
+      travel.liquidCost = Number(process.env.LIQUID_COST || 100)
       bot.pathfinder.setMovements(travel)
       console.log('[movements] applied scaffold=0 tower=false')
     }
     const mv = bot.pathfinder && bot.pathfinder.movements
-    if (mv) console.log('[movements] canDig=' + mv.canDig + ' allowParkour=' + mv.allowParkour + ' scafolding=' + mv.scafoldingBlocks.length + ' digCost=' + mv.digCost)
+    if (mv) console.log('[movements] canDig=' + mv.canDig + ' allowParkour=' + mv.allowParkour + ' scafolding=' + mv.scafoldingBlocks.length + ' digCost=' + mv.digCost + ' liquidCost=' + mv.liquidCost)
     const runner = new ActionRunner(bot)
     const server = createServer({
       runner,

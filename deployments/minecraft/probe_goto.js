@@ -30,9 +30,10 @@ async function run() {
     if (process.env.SC === '1') {
       m.scafoldingBlocks = []
       m.allow1by1towers = false
+      if (process.env.LC) m.liquidCost = Number(process.env.LC)
       log('[movements] scaffold=off tower=off')
     } else {
-      log('[movements] stock canDig=' + m.canDig + ' scaffold=' + (m.scafoldingBlocks || []).length + ' tower=' + m.allow1by1towers)
+      log('[movements] stock canDig=' + m.canDig + ' scaffold=' + (m.scafoldingBlocks || []).length + ' tower=' + m.allow1by1towers + ' liquidCost=' + m.liquidCost)
     }
     bot.pathfinder.setMovements(m)
 
