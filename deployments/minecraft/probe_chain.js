@@ -135,6 +135,11 @@ async function run() {
         log('  slotsSettled=' + JSON.stringify(ev.slotsSettled))
         log('  cursor=' + JSON.stringify([ev.cursorBefore, ev.cursorAfter, ev.cursorSettled]))
         log('  bag=' + JSON.stringify([ev.bagBeforeById, ev.bagAfterById]))
+        // The raw server packet sequence and what the shadow made of it: without these a failed
+        // receipt cannot be diagnosed from the log.
+        log('  serverCounts=' + JSON.stringify([ev.serverCountsBefore, ev.serverCountsAfter]))
+        log('  cursorState=' + JSON.stringify([ev.cursorSource, ev.cursorHeld, ev.cursorServer, ev.cursorUnproven, ev.cursorPutAway]))
+        log('  trace=' + JSON.stringify(ev.packetTrace))
       } else {
         log('  evidence=' + JSON.stringify(ev).slice(0, 300))
       }
