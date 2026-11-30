@@ -97,10 +97,22 @@ class ActionRunner {
   }
 
   async jump(token) {
+    // Jump is a claim like any other: hold the key long enough for physics to act, watch the
+    // height actually change, and refuse to report a jump that never left the ground.
+    const startY = this.bot.entity && this.bot.entity.position ? this.bot.entity.position.y : null
     this.bot.setControlState('jump', true)
-    await this.sleep(150)
+    let peak = startY
+    for (let tick = 0; tick < 10; tick += 1) {
+      await this.sleep(50)
+      const y = this.bot.entity && this.bot.entity.position ? this.bot.entity.position.y : null
+      if (typeof y === 'number' && (peak === null || y > peak)) peak = y
+    }
     this.bot.setControlState('jump', false)
-    return { token, status: 'jumped', evidence: {} }
+    const rise = typeof startY === 'number' && typeof peak === 'number'
+      ? Math.round((peak - startY) * 100) / 100
+      : 0
+    if (rise <= 0) return { token, status: 'failed', evidence: { rise, reason: 'no_lift' } }
+    return { token, status: 'jumped', evidence: { rise } }
   }
 
   async look(token, point) {

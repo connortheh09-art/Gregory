@@ -103,8 +103,40 @@ test('a timeout is reported as timed_out', async () => {
 
 test('jump and look report their own confirmed outcomes', async () => {
   const bot = fakeBot()
+  bot.entity = { position: { x: 0, y: 64, z: 0 } }
+  const record = bot.setControlState
+  bot.setControlState = (name, on) => {
+    record(name, on)
+    if (name === 'jump' && on) bot.entity.position.y += 1.25
+  }
   const action = runner(bot)
-  assert.strictEqual((await action.jump(9)).status, 'jumped')
+  const jumped = await action.jump(9)
+  assert.strictEqual(jumped.status, 'jumped')
+  assert.strictEqual(jumped.evidence.rise, 1.25, 'the jump must report measured height')
   assert.deepStrictEqual(bot.controls, [['jump', true], ['jump', false]])
   assert.strictEqual((await action.look(10, { x: 1, y: 2, z: 3 })).status, 'looked')
+})
+
+test('a jump that never leaves the ground is a failure, not a jumped status', async () => {
+  const flat = {
+    entity: { position: { x: 0, y: 64, z: 0 } },
+    setControlState: () => {},
+    clearControlStates: () => {},
+  }
+  const runner = new ActionRunner(flat, { sleep: async () => {} })
+  const out = await runner.jump('j1')
+  assert.strictEqual(out.status, 'failed')
+  assert.strictEqual(out.evidence.reason, 'no_lift')
+})
+
+test('a jump reports the height it actually gained', async () => {
+  const bot = {
+    entity: { position: { x: 0, y: 64, z: 0 } },
+    setControlState: state => { if (state === 'jump') bot.entity.position.y = 65.25 },
+    clearControlStates: () => {},
+  }
+  const runner = new ActionRunner(bot, { sleep: async () => {} })
+  const out = await runner.jump('j2')
+  assert.strictEqual(out.status, 'jumped')
+  assert.strictEqual(out.evidence.rise, 1.25)
 })
