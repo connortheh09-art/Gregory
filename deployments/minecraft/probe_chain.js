@@ -19,6 +19,18 @@ async function run() {
   bot.once('spawn', async () => {
     await sleep(2500)
     if (bot.waitForChunksToLoad) { try { await bot.waitForChunksToLoad() } catch (e) {} }
+    // Start from a confirmed-empty bag: the bot is op here, so /clear answers with a system line and
+    // the server pushes the new slots. Log both, or a leftover stack makes the craft counts unreadable.
+    const clearLines = []
+    const onClear = msg => { const s = msg.toString(); if (/\bclear/i.test(s)) clearLines.push(s) }
+    bot.on('message', onClear)
+    bot.chat('/clear GregoryAI')
+    await sleep(2000)
+    bot.removeListener('message', onClear)
+    const bagAfterClear = bot.inventory.items().map(i => i.name + 'x' + i.count)
+    log('[clear] server=' + JSON.stringify(clearLines))
+    log('[clear] bag=' + JSON.stringify(bagAfterClear))
+    if (bagAfterClear.length) log('[clear] WARNING bag not empty; counts below are not from zero')
     // Grady's workaround: never let the pathfinder plan a dig. Travel by walking/jumping around
     // obstacles; only the skill's own target block is ever dug.
     if (process.env.NODIG === '1') {
