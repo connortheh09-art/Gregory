@@ -115,10 +115,10 @@ async function main() {
       const travel = new Movements(bot)
       travel.scafoldingBlocks = []
       travel.allow1by1towers = false
-      // Water is where he stops: the repeatable stall sits at (209.6, 62.6, 210.7) with water at his
-      // feet and a one-block bank to the south. Make a pond expensive enough that the path goes round.
-      // Climbing out of water properly is a separate fix; the 5 s stall detector covers the rest.
-      travel.liquidCost = Number(process.env.LIQUID_COST || 100)
+      // Stock is 1 and stays 1. Measured: 100 produced `partial nodes=7` and no movement at all, so
+      // making water expensive breaks every route that must cross it — which this map requires. The
+      // real fix is the prismarine-physics water-box patch; LIQUID_COST is only for a bisect.
+      travel.liquidCost = Number(process.env.LIQUID_COST || 1)
       bot.pathfinder.setMovements(travel)
       console.log('[movements] applied scaffold=0 tower=false')
     }
