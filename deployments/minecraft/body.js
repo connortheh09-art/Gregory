@@ -118,7 +118,14 @@ async function main() {
   })
 }
 
-main().catch(error => {
-  log('FATAL ' + (error && error.message))
-  process.exit(1)
-})
+// The auth helpers are the only part of the body worth reusing: any second client (a probe, a
+// skill port, Core's own wiring) must log in through this exact path or it risks the invalid-session
+// trap that haveCredentials fixes.
+module.exports = { loadToken, profileKeysFor, authFor }
+
+if (require.main === module) {
+  main().catch(error => {
+    log('FATAL ' + (error && error.message))
+    process.exit(1)
+  })
+}
