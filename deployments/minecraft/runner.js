@@ -17,6 +17,11 @@ class ActionRunner {
     this.now = deps.now || Date.now
     this.sleep = deps.sleep || (ms => new Promise(r => setTimeout(r, ms)))
     this.timeoutMs = deps.timeoutMs || 120000
+    // A run that keeps getting pushed back is not "walking slowly": stop it, name the cell, and let
+    // the caller route around it. Otherwise one bad column costs the whole timeout.
+    this.stuckMs = deps.stuckMs || 1000
+    this.stuckForced = deps.stuckForced || 6
+    this.stuckProgress = deps.stuckProgress || 0.5
     this.active = null
   }
 
@@ -46,6 +51,7 @@ class ActionRunner {
     clearTimeout(active.timer)
     this.bot.removeListener('goal_reached', active.onReached)
     this.bot.removeListener('path_update', active.onPath)
+    if (active.onForced) this.bot.removeListener('forcedMove', active.onForced)
     if (this.active === active) this.active = null
     active.resolve({ token: active.token, status, evidence: evidence || {} })
     return true
@@ -67,6 +73,7 @@ class ActionRunner {
         if (status === 'noPath') this._settle(active, 'failed', { reason: 'noPath' })
         else if (status === 'timeout') this._settle(active, 'timed_out', { reason: 'path_update' })
       }
+      active.onForced = this._stuckWatcher(active)
       active.timer = setTimeout(
         () => this._settle(active, 'timed_out', { seconds: round(this.timeoutMs / 1000) }),
         this.timeoutMs,
@@ -74,12 +81,40 @@ class ActionRunner {
       this.active = active
       this.bot.on('goal_reached', active.onReached)
       this.bot.on('path_update', active.onPath)
+      this.bot.on('forcedMove', active.onForced)
       try {
         this.bot.pathfinder.setGoal(goal, Boolean(dynamic))
       } catch (error) {
         this._settle(active, 'failed', { reason: String(error.message || error) })
       }
     })
+  }
+
+  /** Server corrections with no ground gained are the signature of a cell this body cannot leave.
+   *  The watcher only reports; the caller decides whether to back off, blacklist, or retry. */
+  _stuckWatcher(active) {
+    const p0 = this.bot.entity && this.bot.entity.position
+    const origin = p0 && p0.clone ? p0.clone() : p0 ? { x: p0.x, y: p0.y, z: p0.z } : null
+    const started = this.now()
+    let forced = 0
+    return () => {
+      forced += 1
+      const p = this.bot.entity && this.bot.entity.position
+      if (!origin || !p) return
+      if (forced < this.stuckForced) return
+      const elapsed = this.now() - started
+      if (elapsed < this.stuckMs) return
+      const moved = Math.hypot(p.x - origin.x, p.z - origin.z)
+      if (moved >= this.stuckProgress) return
+      if (this.bot.pathfinder && this.bot.pathfinder.setGoal) this.bot.pathfinder.setGoal(null)
+      if (this.bot.clearControlStates) this.bot.clearControlStates()
+      this._settle(active, 'stuck', {
+        forced,
+        moved: round(moved),
+        seconds: round(elapsed / 1000),
+        at: { x: round(p.x), y: round(p.y), z: round(p.z) },
+      })
+    }
   }
 
   goto(token, point, { within = 1 } = {}) {

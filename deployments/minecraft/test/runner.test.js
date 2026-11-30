@@ -140,3 +140,29 @@ test('a jump reports the height it actually gained', async () => {
   assert.strictEqual(out.status, 'jumped')
   assert.strictEqual(out.evidence.rise, 1.25)
 })
+
+test('a run pushed back without progress is stuck, and the cell is reported', async () => {
+  const bot = fakeBot()
+  bot.entity = { position: { x: 0, y: 65, z: 0, clone() { return { x: this.x, y: this.y, z: this.z } } } }
+  let t = 1000
+  const r = runner(bot, { now: () => t, stuckMs: 1000, stuckForced: 3 })
+  const run = r.goto('t1', { x: 10, y: 65, z: 0 })
+  for (let i = 0; i < 3; i += 1) { t += 400; bot.emit('forcedMove') }
+  const out = await run
+  assert.equal(out.status, 'stuck')
+  assert.equal(out.evidence.forced, 3)
+  assert.deepEqual(out.evidence.at, { x: 0, y: 65, z: 0 })
+  assert.equal(bot.goalsSet[bot.goalsSet.length - 1], null)
+})
+
+test('forced moves are not stuck when ground is being gained', async () => {
+  const bot = fakeBot()
+  bot.entity = { position: { x: 0, y: 65, z: 0, clone() { return { x: this.x, y: this.y, z: this.z } } } }
+  let t = 1000
+  const r = runner(bot, { now: () => t, stuckMs: 1000, stuckForced: 3 })
+  const run = r.goto('t2', { x: 10, y: 65, z: 0 })
+  for (let i = 1; i <= 4; i += 1) { t += 400; bot.entity.position.x = i; bot.emit('forcedMove') }
+  bot.emit('goal_reached')
+  const out = await run
+  assert.equal(out.status, 'arrived')
+})
