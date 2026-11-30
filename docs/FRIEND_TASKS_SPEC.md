@@ -1,4 +1,4 @@
-# Friend-task authority spec (review draft, rev 3)
+# Friend-task authority spec (review draft, rev 4)
 
 Status: **proposal, not implemented.** Nothing here is in `deployments/minecraft/` yet.
 Ordering: the craft-receipt fix lands first; this spec is reviewed in parallel but not coded until
@@ -15,6 +15,11 @@ protected regions, and Gregory picks them back up when the task ends — a blank
 would have refused every 3×3 craft and every smelt, i.e. a pickaxe request. Stop semantics settled:
 the stopper's own queued tasks are dropped, everyone else's stay paused, the queue resumes only on
 Connor's word, and paused entries expire after 5 minutes.
+
+Rev 4 changes: pickup is scoped to the block Gregory placed. The `placed` receipt records the exact
+cell (dimension + x/y/z + block id), and the pickup breaks **only that cell** — never "a nearby
+crafting table", so a friend's table sitting next to Gregory's is untouched. A pickup whose recorded
+cell no longer holds the block Gregory placed is recorded as `pickup_mismatch` and does nothing.
 
 Scope: who may give the Minecraft body a task, in what order tasks run, how any of them is stopped,
 what a friend may never make Gregory do, and what a receipt must carry.
@@ -120,6 +125,11 @@ Connor, as a list of rectangles (`min`/`max` per axis plus a dimension id). Rule
   Gregory picks each one back up when the task ends, whether it succeeded, failed, was stopped, or
   expired; the pickup is part of the receipt (`placed`, `picked_up`). A blanket no-placing rule would
   refuse every 3×3 craft and every smelt, so a friend asking for a pickaxe would get a refusal.
+- Pickup targets the **exact cell** recorded when the block was placed (`placed` carries dimension
+  plus x/y/z plus block id). Breaking is issued against that cell only; it never searches for "the
+  nearest crafting table". Before breaking, the block at that cell must still be the block Gregory
+  placed — if it is gone or different, nothing is broken and the receipt says `pickup_mismatch`.
+  This is what stops a pickup from taking a friend's table that happens to be adjacent.
 - If protected regions are unset, friend tasks that break or place **anything** are refused. The
   fail-closed direction is "friends can't dig yet", never "friends can dig anywhere".
 
@@ -167,7 +177,11 @@ still the only record of what happened.
 11. Owner task arriving during a friend task → friend aborted at a safe yield point,
     `preempted_by_owner`, friend told in one line, no auto-resume.
 12. Friend task needing a crafting table outside a protected region → table placed, craft runs,
-    table picked back up, receipt shows `placed` and `picked_up` slots.
+    table picked back up at the recorded cell, receipt shows `placed` (with coordinates) and
+    `picked_up` slots.
+12a. A friend's crafting table sits one block away from the one Gregory placed → pickup breaks only
+    Gregory's cell; the friend's table is untouched. Recorded cell now empty → `pickup_mismatch`,
+    nothing broken.
 13. Same task inside a protected region → refused before dispatch, nothing placed.
 
 ## 7. Open decisions (need Connor, one line each)
