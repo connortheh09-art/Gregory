@@ -284,6 +284,15 @@ def decide(core, question, state, *, recipe_lookup=None, skills=(), chat=False):
                    'collect_block gathers an offered log. *_log destinations are observed logs, not guaranteed trees. No log destination '
                    'means no log found in loaded chunks inside log_search_radius, not no trees in the world. '
                    'Compass destinations are nearby places to explore; they are not confirmed paths.')
+        walk_label = next((label for label, (name, _) in view.destinations.items()
+                           if name in ('north', 'south', 'east', 'west')), None)
+        if walk_label:
+            example = dict(intent=dict(action='goto', destination=walk_label, budget_seconds=30),
+                           say='', used_memory_ids=[])
+            prompt += ('\nThe owner asking you to choose where to walk is an explicit movement request. '
+                       'Choose one of the offered compass destinations yourself; do not ask for a direction. '
+                       'Return a goto intent, not a speech reply. Example shape with a valid destination: '
+                       + json.dumps(example))
 
     if skills and not chat:
         prompt += ('\nChoose at most one skill. craft takes an output item and desired output count. '
