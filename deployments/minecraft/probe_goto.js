@@ -8,6 +8,7 @@ function log() { console.log(new Date().toISOString(), ...arguments) }
 
 const FROM = (process.env.FROM || '200.5,56,200.5').split(',').map(Number)
 const TO = (process.env.TO || '208,63,216').split(',').map(Number)
+const TMO = Number(process.env.TMO || 30000)
 
 async function run() {
   const bot = mineflayer.createBot({ host: '127.0.0.1', port: 25566, username: 'GregoryAI',
@@ -41,7 +42,7 @@ async function run() {
     try {
       await Promise.race([
         bot.pathfinder.goto(new goals.GoalNear(TO[0], TO[1], TO[2], 1)).then(() => { status = 'arrived' }),
-        sleep(30000).then(() => { status = 'timeout' }),
+        sleep(TMO).then(() => { status = 'timeout' }),
       ])
       if (status === 'timeout') { try { bot.pathfinder.stop() } catch (e) {} }
     } catch (e) { status = 'error ' + (e && e.message) }
