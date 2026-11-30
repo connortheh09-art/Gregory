@@ -45,6 +45,12 @@ async function run() {
     if (!found.length) { process.exit(0) }
     const block = bot.blockAt(found[0])
     log('target', JSON.stringify(found[0]))
+    const ticker = setInterval(() => {
+      const e = bot.entity
+      const v = e.velocity
+      log('[tick] pos=' + JSON.stringify({ x: +e.position.x.toFixed(2), y: +e.position.y.toFixed(2), z: +e.position.z.toFixed(2) }) +
+        ' onGround=' + e.onGround + ' vel=' + JSON.stringify({ x: +v.x.toFixed(2), y: +v.y.toFixed(2), z: +v.z.toFixed(2) }))
+    }, 1000)
     const started = Date.now()
     try {
       await bot.collectBlock.collect(block, { ignoreNoPath: false })
@@ -52,6 +58,7 @@ async function run() {
     } catch (error) {
       log('collect failed after ' + (Date.now() - started) + 'ms: ' + (error && error.message))
     }
+    clearInterval(ticker)
     log('pos', JSON.stringify(bot.entity.position))
     log('inv', bot.inventory.items().map(i => i.name + 'x' + i.count).join(',') || '(empty)')
     process.exit(0)
