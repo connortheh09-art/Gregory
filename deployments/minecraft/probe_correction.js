@@ -31,11 +31,6 @@ async function run() {
     }
     return write(name, params)
   }
-  const setControl = bot.setControlState.bind(bot)
-  bot.setControlState = (control, state) => {
-    if (control === 'jump') jumpHeld = state
-    return setControl(control, state)
-  }
   bot.on('path_update', r => { if (r && r.path && r.path.length) lastPath = r.path.slice(0, 3) })
 
   bot._client.on('packet', (data, meta) => {
@@ -65,6 +60,12 @@ async function run() {
     await sleep(3000)
     log('SPAWN', JSON.stringify(bot.entity.position))
     if (bot.waitForChunksToLoad) { try { await bot.waitForChunksToLoad() } catch (e) {} }
+    // setControlState only exists once the physics plugin is loaded, so hook it here, not at require time.
+    const setControl = bot.setControlState.bind(bot)
+    bot.setControlState = (control, state) => {
+      if (control === 'jump') jumpHeld = state
+      return setControl(control, state)
+    }
     const oak = bot.registry.blocksByName.oak_log.id
     const found = bot.findBlocks({ matching: oak, maxDistance: 96, count: 1 })
     if (!found.length) { log('[oak] none'); process.exit(0) }
