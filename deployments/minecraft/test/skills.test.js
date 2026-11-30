@@ -10,7 +10,11 @@ function fakeBot({ bag = [], blocks = {}, craft = null, furnace = null } = {}) {
   names.forEach((name, index) => { itemsByName[name] = { id: index + 1 } })
   const bot = {
     entity: { position: { x: 0, y: 64, z: 0 } },
-    registry: { itemsByName, blocksByName: { iron_ore: { id: 1 }, stone: { id: 2 } } },
+    // Item and block id spaces are separate in 1.21; furnaces and tables are found by block id.
+    registry: {
+      itemsByName,
+      blocksByName: { iron_ore: { id: 1 }, stone: { id: 2 }, crafting_table: { id: 205 }, furnace: { id: 208 } },
+    },
     inventory: { items: () => bag.map(row => Object.assign({}, row)) },
     findBlock: () => null,
     findBlocks: () => [],

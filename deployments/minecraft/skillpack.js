@@ -18,9 +18,16 @@ function itemId(bot, name) {
   return item ? item.id : null
 }
 
+// Items and blocks have different id spaces (oak_log is item 134, block 49). Searching for a
+// block with an item id silently matches nothing, which reads as "nothing is there".
+function blockId(bot, name) {
+  const block = bot.registry && bot.registry.blocksByName && bot.registry.blocksByName[name]
+  return block ? block.id : null
+}
+
 function nearby(bot, names, maxDistance = 4) {
   if (!bot.findBlock) return null
-  const ids = names.map(name => itemId(bot, name)).filter(id => id !== null)
+  const ids = names.map(name => blockId(bot, name)).filter(id => id !== null)
   if (!ids.length) return null
   return bot.findBlock({ matching: ids, maxDistance })
 }
@@ -77,20 +84,20 @@ define('chop', {
   },
   timeoutMs: 180000,
   async check(bot, args) {
-    if (itemId(bot, args.log) === null) return { ok: false, reason: 'unknown_block' }
+    if (blockId(bot, args.log) === null) return { ok: false, reason: 'unknown_block' }
     if (!bot.dig) return { ok: false, reason: 'no_dig' }
     return { ok: true }
   },
   async run(bot, args, context = {}) {
     const before = bag(bot)
     const gained = () => (bag(bot)[args.log] || 0) - (before[args.log] || 0)
-    const blockId = itemId(bot, args.log)
+    const targetBlock = blockId(bot, args.log)
     let dug = 0
     let reason = null
 
     while (dug < args.wanted) {
       if (aborted(context)) return cancelled(context)
-      const block = bot.findBlock({ matching: blockId, maxDistance: args.radius })
+      const block = bot.findBlock({ matching: targetBlock, maxDistance: args.radius })
       if (!block) { reason = 'no_more_logs'; break }
       try {
         if (bot.pathfinder && bot.pathfinder.goto) {
