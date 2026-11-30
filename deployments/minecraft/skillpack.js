@@ -107,12 +107,17 @@ define('chop', {
       if (!next) { reason = 'no_more_logs'; break }
       tried.add(`${next.x},${next.y},${next.z}`)
       const block = bot.blockAt ? bot.blockAt(next) : { position: next }
+      const from = bot.entity && bot.entity.position
+      console.log('[chop] try', next.x, next.y, next.z, 'from', from && Math.round(from.x), from && Math.round(from.y), from && Math.round(from.z))
+      const started = Date.now()
       try {
         if (bot.pathfinder && bot.pathfinder.goto) {
           const { goals } = require('mineflayer-pathfinder')
           await bot.pathfinder.goto(new goals.GoalNear(next.x, next.y, next.z, 2))
         }
+        console.log('[chop] reached in', Date.now() - started, 'ms')
       } catch (error) {
+        console.log('[chop] goto failed after', Date.now() - started, 'ms:', error && error.message)
         reason = 'unreachable'
         continue
       }
