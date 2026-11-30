@@ -2,6 +2,7 @@
 // Ask the server, not the client: on the op'd test bot, `/execute if block <x y z> <what our client
 // thinks>` — a missing OK line means the server disagrees with our decode at that cell.
 const mineflayer = require('mineflayer')
+const Vec3 = require('vec3')
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 function log() { console.log(new Date().toISOString(), ...arguments) }
@@ -29,7 +30,7 @@ async function run() {
         for (let dx = -1; dx <= 1; dx += 1) {
           for (let dz = -1; dz <= 1; dz += 1) {
             const x = sx + dx, y = sy + dy, z = sz + dz
-            const b = bot.blockAt({ x, y, z })
+            const b = bot.blockAt(new Vec3(x, y, z))
             cells.push({ x, y, z, name: (b && b.name) || 'unknown', i: cells.length })
           }
         }
