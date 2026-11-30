@@ -424,21 +424,18 @@ define('craft', {
     const wantId = recipe.result && recipe.result.id
     // Server-backed view of the player inventory: seeded before the craft, then moved only by server
     // packets. A resync that merely re-sends what we already had produces no delta and confirms nothing.
-    // Before: the inventory as the server last described it (nothing is in flight yet).
-    // After: the contents of the server's own full resync. No local shadow to drift or blank,
-    // and a resync that merely repeats what we had produces a zero delta and confirms nothing.
-    const serverBefore = live ? countByType(copyServerSlots(bot)) : null
+    // No shadow bookkeeping. Take the counts before the craft, wait for the first window-0 packet
+    // that lands after it started, then read bot.inventory itself: mineflayer has already written
+    // that packet's slots in, so the counts are the server's state rather than the prediction.
+    const beforeCounts = live ? countByType(copyServerSlots(bot)) : null
     const recipeDelta = (recipe && recipe.delta) || []
     const updatePromise = live
       ? waitForInventoryUpdate(bot, 2500, {
         accept: (packetName, packet) => {
-          if (packetName !== 'window_items' || packet.windowId !== 0) return false
-          const counts = countByType((packet.items || []).map(notchEntry))
-          const ok = deltaMatches(serverBefore, counts, recipeDelta)
-          if (process.env.PACKET_DEBUG) {
-            console.log('[accept] resync ok=' + ok + ' after=' + JSON.stringify(counts))
-          }
-          return ok
+          const windowOk = packetName === 'set_player_inventory' || packet.windowId === 0
+          if (!windowOk) return false
+          if (process.env.PACKET_DEBUG) console.log('[accept] ' + packetName + ' window=' + packet.windowId)
+          return true
         },
       })
       : null
@@ -454,7 +451,9 @@ define('craft', {
     }
     const afterIds = snapshotSettled.bag
     const gained = (bag(bot)[args.item] || 0) - (before[args.item] || 0)
-    const confirmed = !live || update.updates > 0
+    const afterCounts = live ? countByType(copyServerSlots(bot)) : null
+    const deltaOk = live ? deltaMatches(beforeCounts, afterCounts, recipeDelta) : true
+    const confirmed = !live || (update.updates > 0 && deltaOk)
     const delta = idDelta(snapshotBefore.bag, afterIds)
     for (const key of Object.keys(delta)) delta[key].name = itemName(bot, Number(key))
     const ingredients = (recipe.ingredients || []).map(i => ({
