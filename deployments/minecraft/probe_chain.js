@@ -140,6 +140,7 @@ async function run() {
         log('  serverCounts=' + JSON.stringify([ev.serverCountsBefore, ev.serverCountsAfter]))
         log('  cursorState=' + JSON.stringify([ev.cursorSource, ev.cursorHeld, ev.cursorServer, ev.cursorUnproven, ev.cursorPutAway]))
         log('  trace=' + JSON.stringify(ev.packetTrace))
+        log('  clicks=' + JSON.stringify(ev.clickTrace))
       } else {
         log('  evidence=' + JSON.stringify(ev).slice(0, 300))
       }

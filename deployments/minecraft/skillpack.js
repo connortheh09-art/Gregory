@@ -285,6 +285,40 @@ function tracePackets (bot, cap = 64) {
   }
 }
 
+// Outbound clicks, not just inbound packets. A put-away the server ignores and one that was never
+// sent look identical from clientbound traffic alone, so wrap `_client.write` and record every
+// window_click with the stateId it carried. That is what shows whether mineflayer's own put-away
+// went out and whether ours raced it.
+function traceClicks (bot, cap = 32) {
+  const client = bot && bot._client
+  if (!client || typeof client.write !== 'function') return { entries: [], off: () => {} }
+  const entries = []
+  const started = Date.now()
+  const original = client.write
+  const wrapped = function (name, params) {
+    if (entries.length < cap && name === 'window_click' && params) {
+      const cur = params.cursorItem
+      const curId = cur && (cur.itemId !== undefined ? cur.itemId : cur.type)
+      const curCount = cur && (cur.count !== undefined ? cur.count : cur.itemCount)
+      entries.push({
+        ms: Date.now() - started,
+        windowId: params.windowId,
+        slot: params.slot,
+        button: params.mouseButton,
+        mode: params.mode,
+        stateId: params.stateId === undefined ? null : params.stateId,
+        cursor: curId ? curId + 'x' + curCount : '-',
+      })
+    }
+    return original.call(this, name, params)
+  }
+  client.write = wrapped
+  return {
+    entries,
+    off: () => { if (client.write === wrapped) client.write = original },
+  }
+}
+
 function notchEntry (item) {
   // Raw protocol items carry itemId; already-parsed prismarine items carry type. Accept both, or a
   // resync silently looks empty and the receipt never matches anything.
@@ -699,6 +733,7 @@ define('craft', {
     const receiptMs = Number(process.env.CRAFT_RECEIPT_MS) > 0 ? Number(process.env.CRAFT_RECEIPT_MS) : 5000
     const cursorTrack = live ? trackServerCursor(bot) : null
     const trace = live ? tracePackets(bot) : null
+    const clickTrace = live ? traceClicks(bot) : null
     // Matches are evaluated against the server shadow only, and only once a delivery attempt has
     // been issued: an item on the cursor is not delivered, so no packet may confirm it.
     const tracker = live
@@ -758,6 +793,7 @@ define('craft', {
     const cursorHeld = serverCursorSeen ? !!serverCursor : putAwayNeeded
     const confirmed = !live || (update.updates > 0 && deltaOk && !cursorHeld)
     if (trace) trace.off()
+    if (clickTrace) clickTrace.off()
     if (cursorTrack) cursorTrack.off()
     if (tracker) tracker.off()
     const delta = idDelta(snapshotBefore.bag, afterIds)
@@ -795,6 +831,7 @@ define('craft', {
         serverCountsBefore: beforeCounts,
         serverCountsAfter: afterCounts,
         packetTrace: trace ? trace.entries : [],
+        clickTrace: clickTrace ? clickTrace.entries : [],
       },
     }
   },
