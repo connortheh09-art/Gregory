@@ -44,3 +44,6 @@ recorder_health.json
 Thumbs.db
 .idea/
 .vscode/
+
+# installed deps (npm ci rebuilds these; patch-package applies patches on install)
+node_modules/
