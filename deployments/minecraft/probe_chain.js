@@ -53,7 +53,12 @@ async function run() {
       const id = bot.registry.blocksByName.oak_log ? bot.registry.blocksByName.oak_log.id : null
       const hits = id === null ? [] : bot.findBlocks({ matching: [id], maxDistance: 48, count: 4 })
       log('[survey] ' + x + ',' + y + ',' + z + ' logs=' + hits.length)
-      if (hits.length) { found = hits[0]; break }
+      if (hits.length) {
+        // The full candidate list, not just the nearest: two runs picked different blocks in the
+        // same column, so which blocks matched has to be visible.
+        log('[survey] candidates=' + JSON.stringify(hits.map(h => [h.x, h.y, h.z])))
+        found = hits[0]; break
+      }
     }
     if (!found) { log('[chain] FAILED no_logs_found'); process.exit(1) }
     // Stand beside the trunk unless DISTANT=1, which is the travel question, not the craft question.
@@ -64,12 +69,27 @@ async function run() {
     const p = bot.entity.position
     log('[chain] start pos=' + [p.x, p.y, p.z].map(v => +v.toFixed(1)).join(',') + ' nearest=' + found.x + ',' + found.y + ',' + found.z)
 
-    const steps = [
-      ['chop', { log: 'oak_log', wanted: 1, radius: 32 }],
-      ['craft', { item: 'oak_planks', count: 4 }],
-      ['craft', { item: 'crafting_table', count: 1 }],
-      ['inventory', {}],
-    ]
+    // CRAFT_ONLY=1 isolates the craft question: a log is handed over by /give so the chop bug
+    // cannot block the receipt. Labelled in the log so nobody reads it as a chop result.
+    const craftOnly = process.env.CRAFT_ONLY === '1'
+    let steps
+    if (craftOnly) {
+      bot.chat('/give GregoryAI oak_log 1')
+      await sleep(1500)
+      log('[give] log_via_give bag=' + JSON.stringify(bot.inventory.items().map(i => i.name + 'x' + i.count)))
+      steps = [
+        ['craft', { item: 'oak_planks', count: 4 }],
+        ['craft', { item: 'crafting_table', count: 1 }],
+        ['inventory', {}],
+      ]
+    } else {
+      steps = [
+        ['chop', { log: 'oak_log', wanted: 1, radius: 32 }],
+        ['craft', { item: 'oak_planks', count: 4 }],
+        ['craft', { item: 'crafting_table', count: 1 }],
+        ['inventory', {}],
+      ]
+    }
     // Server-side truth about the chop target: what the block is called before and after the dig,
     // and whether an item entity exists near the bot. `execute if` answers arrive as chat lines.
     const chatLines = []
@@ -81,10 +101,24 @@ async function run() {
       return chatLines.slice(from)
     }
     const coords = found.x + ' ' + found.y + ' ' + found.z
+    // A hang must never leave an empty log. Skills go through the registry, but the registry has no
+    // deadline of its own and chop calls bot.dig directly, so the probe caps every step and writes
+    // what it knows when one stalls.
+    const withDeadline = (promise, id, ms) => {
+      let timer
+      const deadline = new Promise(resolve => {
+        timer = setTimeout(() => resolve({
+          status: 'timeout',
+          evidence: { verified: false, reason: 'probe_deadline', step: id, ms },
+        }), ms)
+        if (timer.unref) timer.unref()
+      })
+      return Promise.race([promise, deadline]).finally(() => clearTimeout(timer))
+    }
     for (const [id, args] of steps) {
       const started = Date.now()
       if (id === 'chop') log('[diag] before ' + JSON.stringify(await ask('/execute if block ' + coords + ' oak_log')))
-      const out = await invoke(bot, id, args, {})
+      const out = await withDeadline(invoke(bot, id, args, {}), id, 30000)
       const ok = out && out.evidence && out.evidence.verified === true
       log('[step] ' + id + ' ' + JSON.stringify(args) + ' -> status=' + (out && out.status) +
         ' verified=' + ok + ' ms=' + (Date.now() - started))
