@@ -108,9 +108,9 @@ function createServer({ runner, stateOf, token, chat = null, host = '127.0.0.1' 
           // Coverage comes from the skill's own `moves` flag (default true), not from a list here:
           // a new travelling skill is watched without anyone remembering to add it.
           const outcome = skillMoves(intent.skill)
-            ? await runner.track(intent.skill, signal => call(signal))
+            ? await runner.track(id, signal => call(signal))
             : await call(controller.signal)
-          return Object.assign({ token: id, skill: intent.skill }, outcome)
+          return Object.assign({}, outcome, { token: id, skill: intent.skill })
         } finally {
           if (activeSkill && activeSkill.id === id) activeSkill = null
         }
