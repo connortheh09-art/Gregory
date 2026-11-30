@@ -31,3 +31,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## prismarine-physics+1.11.1.patch (ours, not Mindcraft's)
+
+One line: the water check deflated the player box by 0.401 vertically, which is pre-1.13 logic. At
+y=62.6 that box only spans 63.0–64.0, so the client reports `isInWater=false` while the server is
+running water physics on the same body — different gravity, no swim-up, no climbing out over a bank.
+Verified against old vs current vanilla: modern `Entity` deflates evenly by 0.001.
+
+Do not hand-edit the patch file; change the source, then regenerate with
+`npx patch-package prismarine-physics`.
