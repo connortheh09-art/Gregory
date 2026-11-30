@@ -93,6 +93,50 @@ function applyServerPacket (slots, packetName, packet) {
   }
 }
 
+// Prefer the main inventory over the hotbar so delivering a crafted item cannot disturb the slot
+// the player is holding.
+function emptyInventorySlot (bot) {
+  const inv = (bot && bot.inventory) || {}
+  const slots = inv.slots || []
+  const start = inv.inventoryStart === undefined ? 9 : inv.inventoryStart
+  const end = inv.inventoryEnd === undefined ? 45 : inv.inventoryEnd
+  const order = []
+  for (let i = start; i < end; i++) order.push(i)
+  order.sort((a, b) => (a >= 36 ? 1 : 0) - (b >= 36 ? 1 : 0))
+  for (const index of order) if (!slots[index]) return index
+  return null
+}
+
+// The craft result ends up on the CURSOR, and on this server mineflayer's own put-away click does
+// not land (see craft.js `grabResult` -> `putAway(0)`). Click an empty slot to place it, then let
+// the receipt wait for the server's own set_slot. A failed or impossible click is reported, never
+// papered over: an item on the cursor is NOT delivered, so the craft must stay unverified.
+async function putAwayCursor (bot, beforeClick) {
+  const cursor = bot.inventory && bot.inventory.selectedItem
+  if (!cursor) return { needed: false, ok: null }
+  const item = { id: cursor.type, count: cursor.count }
+  if (bot.currentWindow) return { needed: true, ok: false, reason: 'window_open', item }
+  const slot = emptyInventorySlot(bot)
+  if (slot === null) return { needed: true, ok: false, reason: 'no_empty_slot', item }
+  if (typeof bot.clickWindow !== 'function') return { needed: true, ok: false, reason: 'no_click', item }
+  // The flag has to be up before the click is sent: the server's confirming packet is a direct
+  // response to this click and can land before the promise resolves.
+  if (typeof beforeClick === 'function') beforeClick()
+  try {
+    await bot.clickWindow(slot, 0, 0)
+  } catch (error) {
+    return { needed: true, ok: false, slot, reason: String((error && error.message) || error), item }
+  }
+  const left = bot.inventory && bot.inventory.selectedItem
+  return {
+    needed: true,
+    ok: !left,
+    slot,
+    item,
+    cursorLeft: left ? { id: left.type, count: left.count } : null,
+  }
+}
+
 function notchEntry (item) {
   // Raw protocol items carry itemId; already-parsed prismarine items carry type. Accept both, or a
   // resync silently looks empty and the receipt never matches anything.
@@ -422,31 +466,45 @@ define('craft', {
     // Subscribe BEFORE the craft: the server's inventory update can land while craft() is still
     // running, and a listener attached afterwards only ever sees the timeout.
     const wantId = recipe.result && recipe.result.id
-    // Server-backed view of the player inventory: seeded before the craft, then moved only by server
-    // packets. A resync that merely re-sends what we already had produces no delta and confirms nothing.
-    // No shadow bookkeeping. Take the counts before the craft, wait for the first window-0 packet
-    // that lands after it started, then read bot.inventory itself: mineflayer has already written
-    // that packet's slots in, so the counts are the server's state rather than the prediction.
-    const beforeCounts = live ? countByType(copyServerSlots(bot)) : null
+    // Server-backed view of the player inventory: seeded before the craft, then moved ONLY by server
+    // packets. Mineflayer's own bag is not used for matching, because it also carries the client's
+    // craft prediction, and a prediction must never become its own receipt. A resync that merely
+    // re-sends what we already had produces no delta and confirms nothing.
+    const serverShadow = live ? copyServerSlots(bot) : null
+    const beforeCounts = serverShadow ? countByType(serverShadow) : null
     const recipeDelta = (recipe && recipe.delta) || []
+    // Until the output actually lands in a slot, no packet may confirm anything: an item on the
+    // cursor is not delivered. This flag holds the gate closed until the put-away attempt is done.
+    let deliveryAttempted = false
+    // Bounded wait; the env override exists so tests do not spend five seconds proving a timeout.
+    const receiptMs = Number(process.env.CRAFT_RECEIPT_MS) > 0 ? Number(process.env.CRAFT_RECEIPT_MS) : 5000
     const updatePromise = live
-      ? waitForInventoryUpdate(bot, 2500, {
+      ? waitForInventoryUpdate(bot, receiptMs, {
         accept: (packetName, packet) => {
           const windowOk = packetName === 'set_player_inventory' || packet.windowId === 0
           if (!windowOk) return false
-          // Mineflayer's socket handler writes the packet into bot.inventory before we see it, so
-          // reading here is reading the server's state. Any window-0 packet is not enough on its
-          // own: a held-item sync proves nothing, so keep waiting until the counts actually match.
-          const counts = countByType(copyServerSlots(bot))
+          // Move the shadow from the packet itself, never from bot.inventory: a row of predicted
+          // slots must not be able to satisfy the delta just because some packet arrived.
+          applyServerPacket(serverShadow, packetName, packet)
+          if (!deliveryAttempted) return false
+          const counts = countByType(serverShadow)
           const ok = deltaMatches(beforeCounts, counts, recipeDelta)
           if (process.env.PACKET_DEBUG) {
-            console.log('[accept] ' + packetName + ' slot=' + (packet.slot !== undefined ? packet.slot : '-') + ' ok=' + ok)
+            console.log('[accept] ' + packetName + ' slot=' + (packet.slot !== undefined ? packet.slot : '-') +
+              ' ok=' + ok + ' counts=' + JSON.stringify(counts))
           }
           return ok
         },
       })
       : null
     await bot.craft(recipe, batches, table)
+    const cursorAfterCraft = bot.inventory && bot.inventory.selectedItem
+      ? { id: bot.inventory.selectedItem.type, count: bot.inventory.selectedItem.count }
+      : null
+    const putAway = live
+      ? await putAwayCursor(bot, () => { deliveryAttempted = true })
+      : { needed: false, ok: null }
+    deliveryAttempted = true
     const snapshotAfter = craftSnapshot(bot)
     // The local prediction and the server's own update are different facts; wait for the latter.
     // Only worth waiting when there is a real inventory behind it.
@@ -458,9 +516,11 @@ define('craft', {
     }
     const afterIds = snapshotSettled.bag
     const gained = (bag(bot)[args.item] || 0) - (before[args.item] || 0)
-    const afterCounts = live ? countByType(copyServerSlots(bot)) : null
-    const deltaOk = live ? deltaMatches(beforeCounts, afterCounts, recipeDelta) : true
-    const confirmed = !live || (update.updates > 0 && deltaOk)
+    const afterCounts = serverShadow ? countByType(serverShadow) : null
+    const deltaOk = serverShadow ? deltaMatches(beforeCounts, afterCounts, recipeDelta) : true
+    // An item still on the cursor counts as NOT delivered: unverified, and never retried here.
+    const cursorHeld = !!(bot.inventory && bot.inventory.selectedItem)
+    const confirmed = !live || (update.updates > 0 && deltaOk && !cursorHeld)
     const delta = idDelta(snapshotBefore.bag, afterIds)
     for (const key of Object.keys(delta)) delta[key].name = itemName(bot, Number(key))
     const ingredients = (recipe.ingredients || []).map(i => ({
@@ -485,8 +545,13 @@ define('craft', {
         slotsAfter: snapshotAfter.slots0to4,
         slotsSettled: snapshotSettled.slots0to4,
         cursorBefore: snapshotBefore.cursor,
+        cursorAfterCraft,
         cursorAfter: snapshotAfter.cursor,
         cursorSettled: snapshotSettled.cursor,
+        cursorHeld,
+        cursorPutAway: putAway,
+        serverCountsBefore: beforeCounts,
+        serverCountsAfter: afterCounts,
       },
     }
   },

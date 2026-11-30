@@ -138,3 +138,93 @@ test('a server-backed delta matching the recipe verifies the craft', async () =>
   assert.strictEqual(seen.updates, 1)
   assert.strictEqual(seen.source, 'server_packet')
 })
+
+// The crafted result lands on the cursor, not in the bag. These three tests pin the delivery gate:
+// deliver first, then let the server's packet confirm it — and nothing else counts.
+function craftFixture({ mode = 'ok' } = {}) {
+  const { EventEmitter } = require('node:events')
+  const client = new EventEmitter()
+  const slots = new Array(46).fill(null)
+  slots[36] = { type: 36, count: 4, name: 'oak_planks' }
+  const inventory = {
+    slots,
+    inventoryStart: 9,
+    inventoryEnd: 45,
+    selectedItem: null,
+    items: () => slots.slice(9, 45).filter(Boolean),
+  }
+  const recipe = {
+    result: { id: 332, count: 1 },
+    delta: [{ id: 36, count: -4 }, { id: 332, count: 1 }],
+    ingredients: [{ id: 36, count: 4 }],
+    inShape: [[{ id: 36, count: 1 }, { id: 36, count: 1 }], [{ id: 36, count: 1 }, { id: 36, count: 1 }]],
+  }
+  const bot = {
+    registry: {
+      itemsByName: { crafting_table: { id: 332 }, oak_planks: { id: 36 } },
+      items: { 332: { name: 'crafting_table' }, 36: { name: 'oak_planks' } },
+    },
+    _client: client,
+    inventory,
+    currentWindow: null,
+    findBlock: () => ({ position: { x: 0, y: 0, z: 0 }, name: 'crafting_table' }),
+    recipesFor: () => [recipe],
+    // mineflayer's craft leaves the predicted result on the cursor when the server ignores the
+    // put-away click; the bag is untouched.
+    craft: async () => { inventory.selectedItem = { type: 332, count: 1, name: 'crafting_table' } },
+    clickWindow: async (slot) => {
+      if (mode === 'throw') throw new Error('window out of sync')
+      if (mode === 'ghost') {
+        // Server claims the output exists while our model still holds it on the cursor.
+        client.emit('set_slot', { windowId: 0, slot: 36, item: { itemId: 36, count: 0 } })
+        client.emit('set_slot', { windowId: 0, slot: 37, item: { itemId: 332, count: 1 } })
+        return
+      }
+      const item = inventory.selectedItem
+      inventory.selectedItem = null
+      slots[slot] = item
+      client.emit('set_slot', { windowId: 0, slot: 36, item: { itemId: 36, count: 0 } })
+      client.emit('set_slot', { windowId: 0, slot, item: { itemId: 332, count: 1 } })
+    },
+  }
+  return { bot, slots, inventory }
+}
+
+test('craft: the cursor result is delivered, and only then does the server packet confirm', async () => {
+  const { bot } = craftFixture()
+  const out = await invoke(bot, 'craft', { item: 'crafting_table', count: 1 })
+  assert.strictEqual(out.status, 'arrived')
+  assert.strictEqual(out.evidence.cursorAfterCraft.id, 332)
+  assert.strictEqual(out.evidence.cursorPutAway.ok, true)
+  assert.strictEqual(out.evidence.cursorHeld, false)
+  assert.strictEqual(out.evidence.inventoryUpdate.updates, 1)
+  assert.strictEqual(out.evidence.verified, true)
+})
+
+test('craft: a failed put-away click leaves the craft unverified', async () => {
+  process.env.CRAFT_RECEIPT_MS = '150'
+  try {
+    const { bot } = craftFixture({ mode: 'throw' })
+    const out = await invoke(bot, 'craft', { item: 'crafting_table', count: 1 })
+    assert.strictEqual(out.evidence.cursorPutAway.ok, false)
+    assert.strictEqual(out.evidence.cursorPutAway.reason, 'window out of sync')
+    assert.strictEqual(out.evidence.cursorHeld, true)
+    assert.strictEqual(out.evidence.inventoryUpdate.updates, 0)
+    assert.strictEqual(out.evidence.verified, false)
+  } finally {
+    delete process.env.CRAFT_RECEIPT_MS
+  }
+})
+
+test('craft: a matching server delta cannot confirm an item still on the cursor', async () => {
+  process.env.CRAFT_RECEIPT_MS = '200'
+  try {
+    const { bot } = craftFixture({ mode: 'ghost' })
+    const out = await invoke(bot, 'craft', { item: 'crafting_table', count: 1 })
+    assert.strictEqual(out.evidence.inventoryUpdate.updates, 1, 'the packets do match the recipe')
+    assert.strictEqual(out.evidence.cursorHeld, true)
+    assert.strictEqual(out.evidence.verified, false, 'on the cursor is not delivered')
+  } finally {
+    delete process.env.CRAFT_RECEIPT_MS
+  }
+})
