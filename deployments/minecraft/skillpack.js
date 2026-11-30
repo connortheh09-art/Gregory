@@ -297,15 +297,18 @@ define('craft', {
     if (aborted(context)) return cancelled(context)
     const before = bag(bot)
     const snapshotBefore = craftSnapshot(bot)
+    const live = bot.inventory && bot.inventory.slots
+    // Subscribe BEFORE the craft: the server's inventory update can land while craft() is still
+    // running, and a listener attached afterwards only ever sees the timeout.
+    const updatePromise = live ? waitForInventoryUpdate(bot, 2500) : null
     await bot.craft(recipe, batches, table)
     const snapshotAfter = craftSnapshot(bot)
     // The local prediction and the server's own update are different facts; wait for the latter.
     // Only worth waiting when there is a real inventory behind it.
     let snapshotSettled = snapshotAfter
     let update = { updates: 0, ms: 0 }
-    const live = bot.inventory && bot.inventory.slots
     if (live) {
-      update = await waitForInventoryUpdate(bot, 2500)
+      update = await updatePromise
       snapshotSettled = craftSnapshot(bot)
     }
     const afterIds = snapshotSettled.bag
