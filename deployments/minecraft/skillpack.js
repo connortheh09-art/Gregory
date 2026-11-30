@@ -747,11 +747,19 @@ define('craft', {
         countInventorySlots,
       )
       : null
-    await bot.craft(recipe, batches, table)
+    // FORCE_PUTAWAY stress mode: mineflayer's craft calls bot.putAway() itself, so suppressing it for
+    // the duration of the craft is the only way to be sure the click under test is OURS.
+    const forcePutAway = process.env.FORCE_PUTAWAY === '1'
+    const originalPutAway = bot.putAway
+    if (live && forcePutAway && typeof bot.putAway === 'function') bot.putAway = async () => {}
+    try {
+      await bot.craft(recipe, batches, table)
+    } finally {
+      if (bot.putAway !== originalPutAway) bot.putAway = originalPutAway
+    }
     // The server answers a craft with a full resync, and that resync carries the server's cursor.
     // Give it a moment before deciding what to put away: clicking on the strength of the local
     // selectedItem is how the result stayed on the cursor while mineflayer believed it was gone.
-    const forcePutAway = process.env.FORCE_PUTAWAY === '1'
     if (live && !forcePutAway) await sleep(250)
     if (live && forcePutAway) {
       // Wait only for the server's first cursor report, not for mineflayer's put-away to land: the
