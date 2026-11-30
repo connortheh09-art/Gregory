@@ -14,7 +14,7 @@ def play(core, executor, gate, turn):
     answer = executor.owner_turn(core, gate, turn['text'], chat_turn=turn_id)
     token = answer['token']
     if token is None:
-        return ''
+        return answer['say']
     intent = answer['intent']
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:

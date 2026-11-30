@@ -193,6 +193,33 @@ class RecipeTurnTests(unittest.TestCase):
 
 
 class ChatPilotTests(unittest.TestCase):
+    def test_unsupported_and_missing_materials_never_dispatch(self):
+        craft = dict(action='craft', item='crafting_table', count=1)
+        for question, logs, intent, expected in (
+                ('place the crafting table', 2, dict(action='unsupported'), "I can't do that yet."),
+                ('place the crafting table', 2, craft, "I can't do that yet."),
+                ('smelt iron', 2, dict(action='unsupported'), "I can't do that yet."),
+                ('make a crafting table', 0, craft, 'I need 1 oak log first.'),
+                ('hello', 2, None, '')):
+            with self.subTest(question=question, intent=intent), TemporaryDirectory() as root:
+                turn = dict(id=1, text=question)
+
+                def body(method, path, payload):
+                    if path == '/state':
+                        inventory = [dict(name='oak_log', count=logs)] if logs else []
+                        return 200, dict(ok=True, boot='body', chatTurn=turn,
+                                         state=dict(STATE, inventory=inventory), skills=['craft'])
+                    self.assertTrue(path.startswith('/outcomes'), 'unexpected body call: ' + path)
+                    return 200, dict(ok=True, boot='body', events=[])
+
+                core = Core(Path(root) / 'core', provider=Provider(intent)).start()
+                try:
+                    executor = HttpExecutor('http://localhost', 'test-credential-123', transport=body)
+                    self.assertEqual(play(core, executor, ActionGate(), turn), expected)
+                finally:
+                    core.call('stop')
+                    core.thread.join(3)
+
     def test_table_reply_waits_for_both_server_receipts_and_never_retries(self):
         turn = dict(id=1, text='Make a crafting table')
         for log_count, plank_status, expected in [

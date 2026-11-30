@@ -170,30 +170,37 @@ class IntentView:
                 row['id'] = label
         self.action = self.view.get('action') or {}
 
-    def schema(self, *, memory_ids=(), recipe_lookup=False, skills=()):
+    def schema(self, *, memory_ids=(), recipe_lookup=False, skills=(), chat=False):
         choices = [dict(type='null')]
         if self.players:
             choices.append(obj(dict(action=enum(['follow']), player=enum(self.players))))
-        choices.append(obj(dict(action=enum(['look']))))
+        if chat:
+            choices.append(obj(dict(action=enum(['unsupported']))))
+        else:
+            choices.append(obj(dict(action=enum(['look']))))
         if self.destinations:
             choices.append(obj(dict(action=enum(['goto']), destination=enum(self.destinations),
                                     budget_seconds=dict(type='integer', minimum=30, maximum=600))))
-        choices.append(obj(dict(action=enum(['jump']))))
-        choices.append(obj(dict(action=enum(['stop']))))
+        if not chat:
+            choices.append(obj(dict(action=enum(['jump']))))
+            choices.append(obj(dict(action=enum(['stop']))))
         if recipe_lookup:
             choices.append(obj(dict(action=enum(['check_recipe']), item=dict(type='string', minLength=1, maxLength=64),
                                     count=dict(type='integer', minimum=1, maximum=64))))
         if 'collect_block' in skills:
             choices.append(obj(dict(action=enum(['collect_block']),
                                     block=dict(type='string', pattern=r'^[a-z0-9_]+_log$', maxLength=64))))
-        if 'craft' in skills:
+        if chat and 'craft' in skills:
+            for item, count in (('oak_planks', 4), ('crafting_table', 1)):
+                choices.append(obj(dict(action=enum(['craft']), item=enum([item]), count=dict(type='integer', minimum=count, maximum=count))))
+        elif 'craft' in skills:
             choices.append(obj(dict(action=enum(['craft']),
                                     item=dict(type='string', pattern=r'^[a-z0-9_]+$', maxLength=64),
                                     count=dict(type='integer', minimum=1, maximum=64))))
         return envelope(choices, memory_ids)
 
-    def decode(self, intent, *, skills=()):
-        validate(intent, self.schema(skills=skills)['properties']['intent'])
+    def decode(self, intent, *, skills=(), chat=False):
+        validate(intent, self.schema(skills=skills, chat=chat)['properties']['intent'])
         if intent is None:
             return None
         result = deepcopy(intent)
@@ -256,9 +263,12 @@ def decide(core, question, state, *, recipe_lookup=None, skills=(), chat=False):
 
     if chat:
         prompt += ('\nThis is an owner chat pilot. Ordinary conversation must return null intent and empty say. '
-                   'Only goto, follow, four oak planks, or one crafting table are available. '
-                   'For a table request select crafting_table even if planks are missing; the adapter '
-                   'can craft the prerequisite from one oak log. Never report task completion yourself.')
+                   'For an explicit supported request, return the matching intent with empty say. '
+                   'Only goto, follow, crafting four oak planks, or crafting one crafting table are available. '
+                   'For an explicit request you cannot perform, choose unsupported, with empty say. '
+                   'Never substitute crafting for placing, picking up, or using a table. '
+                   'For a request to craft a table select crafting_table even if materials are missing; '
+                   'the adapter checks prerequisites. Never report task completion yourself.')
 
     if skills and not chat:
         prompt += ('\nChoose at most one skill. craft takes an output item and desired output count. '
@@ -266,7 +276,7 @@ def decide(core, question, state, *, recipe_lookup=None, skills=(), chat=False):
                    'Only gather logs if they are needed. Do not announce completion before inventory evidence.')
 
     def ask(turn_prompt, *, allow_lookup=False, facts_only=False):
-        schema = envelope([dict(type='null')]) if facts_only else view.schema(recipe_lookup=allow_lookup, skills=skills)
+        schema = envelope([dict(type='null')]) if facts_only else view.schema(recipe_lookup=allow_lookup, skills=skills, chat=chat)
         answer = core.call('think', dict(prompt=turn_prompt, world=True, world_name='minecraft',
                                          response_schema=schema, purpose='decision'))
         validate({key: answer[key] for key in schema['properties'] if key in answer}, schema)
@@ -293,7 +303,7 @@ def decide(core, question, state, *, recipe_lookup=None, skills=(), chat=False):
                      '\nUse these facts to explain ingredients and missing items. '
                      'Nearby does not mean reachable. Missing crafting data does not rule out other methods. '
                      'Do not guess a recipe or claim that anything was crafted.', facts_only=not skills)
-    return dict(answer, intent=view.decode(answer['intent'], skills=skills))
+    return dict(answer, intent=view.decode(answer['intent'], skills=skills, chat=chat))
 
 
 class ActionGate:

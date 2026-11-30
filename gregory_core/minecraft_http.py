@@ -9,6 +9,7 @@ bytes. Two rules keep it honest:
 from __future__ import annotations
 
 import json
+import re
 from threading import RLock
 import urllib.error
 import urllib.request
@@ -149,11 +150,21 @@ class HttpExecutor:
             if self.boot != boot:
                 raise ExecutorRefused('body changed during decision')
             intent = answer['intent']
+            if chat_turn is not None and (
+                    (intent or {}).get('action') == 'unsupported'
+                    or re.search(r"\b(?:place|put down|pick (?:it|up)|use|break) (?:the |a |my )?crafting table\b",
+                                 question, re.IGNORECASE)
+                    or re.fullmatch(r"\s*pick it back up[.!]?\s*", question, re.IGNORECASE)):
+                return dict(say="I can't do that yet.", token=None)
             if intent is None:
+                if chat_turn is not None:
+                    return dict(say='', token=None)
                 say = answer['say']
                 return {'say': say if gate.may_say(say, use_receipt=False) else '', 'token': None}
             if chat_turn is not None:
-                intent = self._chat_intent(intent, dict(observed['state'], skills=observed.get('skills', ())))
+                intent = self._chat_intent(intent, dict(observed['state'], skills=advertised))
+                if intent is None:
+                    return dict(say='I need 1 oak log first.', token=None)
             if intent['action'] == 'stop':
                 token = self.stop(gate)
             elif chat_turn is not None:
@@ -178,15 +189,17 @@ class HttpExecutor:
         if intent['action'] != 'craft' or (intent['item'], intent['count']) not in (
                 ('oak_planks', 4), ('crafting_table', 1)):
             raise ExecutorRefused('action is outside the chat pilot')
-        if intent['item'] == 'crafting_table':
-            bag = {}
-            for item in state.get('inventory', ()):
-                bag[item['name']] = bag.get(item['name'], 0) + item['count']
-            if bag.get('oak_planks', 0) < 4:
-                if bag.get('oak_log', 0) >= 1:
-                    return dict(action='craft', item='oak_planks', count=4, then_table=True)
-                if 'collect_block' in state.get('skills', ()):
-                    return dict(action='collect_block', block='oak_log', then_planks=True)
+        bag = {}
+        for item in state.get('inventory', ()):
+            bag[item['name']] = bag.get(item['name'], 0) + item['count']
+        if intent['item'] == 'oak_planks':
+            return intent if bag.get('oak_log', 0) >= 1 else None
+        if bag.get('oak_planks', 0) < 4:
+            if bag.get('oak_log', 0) >= 1:
+                return dict(action='craft', item='oak_planks', count=4, then_table=True)
+            if 'collect_block' in state.get('skills', ()):
+                return dict(action='collect_block', block='oak_log', then_planks=True)
+            return None
         return intent
 
     def stop(self, gate):
