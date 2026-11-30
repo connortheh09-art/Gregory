@@ -1,4 +1,4 @@
-# Friend-task authority spec (review draft, rev 2)
+# Friend-task authority spec (review draft, rev 3)
 
 Status: **proposal, not implemented.** Nothing here is in `deployments/minecraft/` yet.
 Ordering: the craft-receipt fix lands first; this spec is reviewed in parallel but not coded until
@@ -9,6 +9,12 @@ parsed name; owner queue is separate from the friend queue; preemption happens a
 point; the area is enforced on the bot's position during the route, not only on the target;
 protected regions replace the unenforceable "no breaking player builds" rule; friend stop clears
 Connor's task and holds the queue.
+
+Rev 3 changes: friends may place **utility blocks only** (`crafting_table`, `furnace`) outside
+protected regions, and Gregory picks them back up when the task ends — a blanket no-placing rule
+would have refused every 3×3 craft and every smelt, i.e. a pickaxe request. Stop semantics settled:
+the stopper's own queued tasks are dropped, everyone else's stay paused, the queue resumes only on
+Connor's word, and paused entries expire after 5 minutes.
 
 Scope: who may give the Minecraft body a task, in what order tasks run, how any of them is stopped,
 what a friend may never make Gregory do, and what a receipt must carry.
@@ -81,13 +87,15 @@ prompt. Friend text is data; it can never widen a permission.
 2. Stop is resolved **locally in the body process**: the chat handler aborts the runner's active
    action directly. It must not depend on the Python gate, the HTTP token, or any round trip. If the
    seam is down, stop still works.
-3. After a stop the queue is **held**, not drained: the next queued task does not start on its own.
-   Queued entries expire after a bounded time (proposal: 5 minutes) so a held queue does not become
-   a stale backlog. Connor asking again releases the hold.
-4. Stop while a task is queued: the requester's own queued task is cancelled; another player's is
-   not.
-5. Stop with nothing running is a no-op that says nothing.
-6. Receipt: `stopped`, with `author` (UUID + name), `by_stop:true`, and the aborted task's partial
+3. Any stop aborts the active task and **pauses the whole queue**. There is never an auto-resume
+   immediately after a stop: a stop usually means something went wrong, so the next task must not
+   start on its own.
+4. The stopper's **own** queued tasks are dropped (`cancelled_by_own_stop`).
+5. Other players' queued tasks stay **paused, not cancelled** — someone else's stop must not delete
+   your request. They resume only when Connor says so; otherwise they expire after 5 minutes with
+   `expired_after_stop`.
+6. Stop with nothing running is a no-op that says nothing.
+7. Receipt: `stopped`, with `author` (UUID + name), `by_stop:true`, and the aborted task's partial
    evidence.
 
 ## 4. Friend deny-list and protected regions
@@ -108,7 +116,10 @@ Connor, as a list of rectangles (`min`/`max` per axis plus a dimension id). Rule
 
 - Inside a protected region, friends may not break or place anything. Full stop, no heuristic.
 - Outside protected regions, friends may chop and mine only natural-target skills from the safe
-  subset; they may not place blocks at all.
+  subset, and may place **utility blocks only** — `crafting_table` and `furnace`, nothing else.
+  Gregory picks each one back up when the task ends, whether it succeeded, failed, was stopped, or
+  expired; the pickup is part of the receipt (`placed`, `picked_up`). A blanket no-placing rule would
+  refuse every 3×3 craft and every smelt, so a friend asking for a pickaxe would get a refusal.
 - If protected regions are unset, friend tasks that break or place **anything** are refused. The
   fail-closed direction is "friends can't dig yet", never "friends can dig anywhere".
 
@@ -142,7 +153,8 @@ still the only record of what happened.
 2. Two friends at once → first runs, second queued at position 1; a third from the same player is
    refused (`queue_full`, per-player slot taken).
 3. Friend says stop to Connor's task → aborts locally, receipt carries the friend's UUID as stop
-   author, queue held.
+   author, that friend's own queued tasks dropped, other players' queued tasks paused, nothing
+   auto-resumed; paused entries expire after 5 minutes with `expired_after_stop`.
 4. Non-whitelisted name in chat → `ignored:unlisted`, no task, no chat reply.
 5. Offline-derived UUID whitelisted by name → still ignored.
 6. Friend asks to drop Connor's items / hit a player / break inside a protected region → refused
@@ -154,10 +166,16 @@ still the only record of what happened.
     outside, partial evidence recorded.
 11. Owner task arriving during a friend task → friend aborted at a safe yield point,
     `preempted_by_owner`, friend told in one line, no auto-resume.
+12. Friend task needing a crafting table outside a protected region → table placed, craft runs,
+    table picked back up, receipt shows `placed` and `picked_up` slots.
+13. Same task inside a protected region → refused before dispatch, nothing placed.
 
 ## 7. Open decisions (need Connor, one line each)
 
 1. Preemption: owner preempts a running friend task (proposed) vs Gordon's "never preempt". Pick one.
 2. Whisper channel: keep it out of v1 (proposed) or include it.
-3. Queue expiry for a held queue: 5 minutes?
-4. Protected region format: axis-aligned rectangles per dimension — confirm, or name a different shape.
+3. Protected region format: axis-aligned rectangles per dimension — confirm, or name a different shape.
+
+Settled in rev 3: queue expiry of 5 minutes after a stop, stopper's own queue dropped, other
+players' queued tasks paused not cancelled, utility-block placing outside protected regions with
+pickup.
