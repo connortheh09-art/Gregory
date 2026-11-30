@@ -10,12 +10,14 @@ test('chop searches by block id, never by item id', async () => {
     registry: { blocksByName: { oak_log: { id: 49 } }, itemsByName: { oak_log: { id: 134 } } },
     inventory: { items: () => [] },
     findBlock: ({ matching }) => { seen.push(matching); return null },
+    findBlocks: ({ matching }) => { seen.push(matching); return [] },
     dig: async () => {},
   }
   const out = await invoke(bot, 'chop', { log: 'oak_log', wanted: 1, radius: 8 })
   assert.strictEqual(out.status, 'failed')
   assert.strictEqual(out.evidence.reason, 'no_more_logs')
-  assert.deepStrictEqual(seen, [49], 'must match block id 49, not item id 134')
+  assert.ok(seen.flat().includes(49), 'must match block id 49, saw ' + JSON.stringify(seen))
+  assert.ok(!seen.flat().includes(134), 'must not match item id 134')
 })
 
 test('craft looks for a nearby table by block id', async () => {

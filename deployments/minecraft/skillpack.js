@@ -94,30 +94,39 @@ define('chop', {
     const targetBlock = blockId(bot, args.log)
     let dug = 0
     let reason = null
+    const tried = new Set()
 
     while (dug < args.wanted) {
       if (aborted(context)) return cancelled(context)
-      const block = bot.findBlock({ matching: targetBlock, maxDistance: args.radius })
-      if (!block) { reason = 'no_more_logs'; break }
+      // Several candidates, not one: GoalGetToBlock needs the exact stand next to the trunk,
+      // and a single blocked tree would otherwise end the whole trip as 'unreachable'.
+      const candidates = bot.findBlocks
+        ? bot.findBlocks({ matching: targetBlock, maxDistance: args.radius, count: 8 })
+        : []
+      const next = candidates.find(position => !tried.has(`${position.x},${position.y},${position.z}`))
+      if (!next) { reason = 'no_more_logs'; break }
+      tried.add(`${next.x},${next.y},${next.z}`)
+      const block = bot.blockAt ? bot.blockAt(next) : { position: next }
       try {
         if (bot.pathfinder && bot.pathfinder.goto) {
           const { goals } = require('mineflayer-pathfinder')
-          await bot.pathfinder.goto(new goals.GoalGetToBlock(block.position.x, block.position.y, block.position.z))
+          await bot.pathfinder.goto(new goals.GoalNear(next.x, next.y, next.z, 2))
         }
       } catch (error) {
         reason = 'unreachable'
-        break
+        continue
       }
       if (aborted(context)) return cancelled(context)
       try {
         await bot.dig(block)
       } catch (error) {
         reason = 'dig_failed'
-        break
+        continue
       }
       dug += 1
+      reason = null
       // The server hands the drop over on its own tick; give it a moment before counting.
-      await sleep(400)
+      await sleep(500)
     }
 
     const after = bag(bot)
