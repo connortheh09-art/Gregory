@@ -421,7 +421,14 @@ define('craft', {
       ? waitForInventoryUpdate(bot, 2500, {
         accept: (packetName, packet) => {
           applyServerPacket(serverSlots, packetName, packet)
-          return deltaMatches(serverBefore, countByType(serverSlots), recipeDelta)
+          const now = countByType(serverSlots)
+          const ok = deltaMatches(serverBefore, now, recipeDelta)
+          if (process.env.PACKET_DEBUG) {
+            console.log('[accept] ' + packetName + ' ok=' + ok +
+              ' before=' + JSON.stringify({ 36: serverBefore[36] || 0, 134: serverBefore[134] || 0, 332: serverBefore[332] || 0 }) +
+              ' after=' + JSON.stringify({ 36: now[36] || 0, 134: now[134] || 0, 332: now[332] || 0 }))
+          }
+          return ok
         },
       })
       : null
