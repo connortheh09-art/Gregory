@@ -281,7 +281,7 @@ class HttpExecutor:
             if epoch and not (isinstance(token, str) and token.startswith(epoch + ':')):
                 continue  # an outcome from an earlier Core run
             outcome = {
-                'status': 'failed' if event.get('status') == 'unverified' else event.get('status'),
+                'status': 'failed' if event.get('status') in ('unverified', 'stalled') else event.get('status'),
                 'evidence': event.get('evidence') if isinstance(event.get('evidence'), dict) else {},
             }
             if event.get('skill') and outcome['evidence'].get('verified') is not True and outcome['status'] == 'arrived':
