@@ -87,10 +87,11 @@ function applyServerPacket (slots, packetName, packet) {
   if (!slots || !packet) return
   if (packetName === 'window_items') {
     if (packet.windowId !== 0) return
-    // A full resync replaces the whole player inventory, but a resync that carries nothing we
-    // recognise must not be allowed to blank the shadow into a false "zero delta".
+    // A full resync is the server's whole truth, including "the bag is empty": that is what a craft
+    // whose result sits on the cursor looks like. Undecodable entries throw in notchEntry and the
+    // caller discards the packet, so an empty resync that reaches here is real emptiness, not a
+    // parse failure — and refusing it leaves a stale log in a shadow the server has moved past.
     const items = (packet.items || []).map(notchEntry)
-    if (!items.some(Boolean)) return
     slots.length = 0
     for (const item of items) slots.push(item)
     return
@@ -126,21 +127,43 @@ function emptyInventorySlot (bot) {
 // not land (see craft.js `grabResult` -> `putAway(0)`). Click an empty slot to place it, then let
 // the receipt wait for the server's own set_slot. A failed or impossible click is reported, never
 // papered over: an item on the cursor is NOT delivered, so the craft must stay unverified.
-async function putAwayCursor (bot, beforeClick) {
-  const cursor = bot.inventory && bot.inventory.selectedItem
-  if (!cursor) return { needed: false, ok: null }
+async function putAwayCursor (bot, beforeClick, serverCursor) {
+  // The server's cursor is the authority. mineflayer's selectedItem is a local guess and has
+  // reported "put away" while the server still held the result, so it is only a fallback for when
+  // the server has not spoken yet.
+  const fromServer = !!(serverCursor && serverCursor.type)
+  const local = bot.inventory && bot.inventory.selectedItem
+  const cursor = fromServer
+    ? { type: serverCursor.type, count: serverCursor.count }
+    : (local ? { type: local.type, count: local.count } : null)
+  if (!cursor) return { needed: false, ok: null, cursorSource: 'none' }
   const item = { id: cursor.type, count: cursor.count }
-  if (bot.currentWindow) return { needed: true, ok: false, reason: 'window_open', item }
+  if (bot.currentWindow) return { needed: true, ok: false, reason: 'window_open', item, cursorSource: fromServer ? 'server' : 'local' }
   const slot = emptyInventorySlot(bot)
-  if (slot === null) return { needed: true, ok: false, reason: 'no_empty_slot', item }
-  if (typeof bot.clickWindow !== 'function') return { needed: true, ok: false, reason: 'no_click', item }
+  if (slot === null) return { needed: true, ok: false, reason: 'no_empty_slot', item, cursorSource: fromServer ? 'server' : 'local' }
+  if (typeof bot.clickWindow !== 'function') return { needed: true, ok: false, reason: 'no_click', item, cursorSource: fromServer ? 'server' : 'local' }
+  // The stateId the click will carry: a click sent on a stale one is answered with a full resync
+  // instead of a slot update, which looks exactly like a silent put-away failure.
+  let stateIdSeen = null
+  const client = bot._client
+  const onState = packet => {
+    if (packet && packet.stateId !== undefined) stateIdSeen = packet.stateId
+  }
+  if (client && typeof client.on === 'function') {
+    client.on('window_items', onState)
+    client.on('set_slot', onState)
+  }
   // The flag has to be up before the click is sent: the server's confirming packet is a direct
   // response to this click and can land before the promise resolves.
   if (typeof beforeClick === 'function') beforeClick()
   try {
     await bot.clickWindow(slot, 0, 0)
   } catch (error) {
-    return { needed: true, ok: false, slot, reason: String((error && error.message) || error), item }
+    if (client && typeof client.removeListener === 'function') {
+      client.removeListener('window_items', onState)
+      client.removeListener('set_slot', onState)
+    }
+    return { needed: true, ok: false, slot, reason: String((error && error.message) || error), item, cursorSource: fromServer ? 'server' : 'local' }
   }
   const left = bot.inventory && bot.inventory.selectedItem
   return {
@@ -148,6 +171,8 @@ async function putAwayCursor (bot, beforeClick) {
     ok: !left,
     slot,
     item,
+    cursorSource: fromServer ? 'server' : 'local',
+    stateIdSeen,
     cursorLeft: left ? { id: left.type, count: left.count } : null,
   }
 }
@@ -171,6 +196,13 @@ function trackServerCursor (bot) {
       current = notchEntry(packet && packet.contents)
       seen = true
       source = 'set_cursor_item'
+    } else if (name === 'window_items' && packet && packet.windowId === 0) {
+      // The full resync carries the server's cursor as carriedItem. Without it, a put-away the
+      // server rejected leaves us with no server-backed cursor at all and delivery stays unproven.
+      if (packet.carriedItem === undefined) return
+      current = notchEntry(packet.carriedItem)
+      seen = true
+      source = 'window_items:carriedItem'
     } else if (name === 'set_slot' && packet && packet.windowId === -1) {
       current = notchEntry(packet.item)
       seen = true
@@ -182,7 +214,7 @@ function trackServerCursor (bot) {
       console.log('[cursor] ' + source + ' -> ' + JSON.stringify(current))
     }
   }
-  for (const name of ['set_cursor_item', 'set_slot']) {
+  for (const name of ['set_cursor_item', 'set_slot', 'window_items']) {
     const handler = packet => consume(packet, name)
     client.on(name, handler)
     handlers.push([name, handler])
@@ -226,12 +258,21 @@ function tracePackets (bot, cap = 64) {
           return i + ':' + id + 'x' + (count === undefined ? '?' : count)
         })
         summary = packet.items.length + ' items [' + held.join(',') + ']'
+        const carried = packet.carriedItem
+        const carriedId = carried && (carried.itemId !== undefined ? carried.itemId : carried.type)
+        if (carriedId !== undefined && carriedId > 0) {
+          const cCount = carried.count !== undefined ? carried.count : carried.itemCount
+          summary += ' cursor=' + carriedId + 'x' + (cCount === undefined ? '?' : cCount)
+        }
       }
       entries.push({
         ms: Date.now() - started,
         name,
         windowId: packet && packet.windowId !== undefined ? packet.windowId : null,
         slot: packet && (packet.slot !== undefined ? packet.slot : packet.slotId),
+        // The stateId the server is on: a click sent with a stale one is rejected with a resync,
+        // which is the difference between "put-away failed" and "put-away never reached the server".
+        stateId: packet && packet.stateId !== undefined ? packet.stateId : null,
         item: summary,
       })
     }
@@ -669,11 +710,16 @@ define('craft', {
       )
       : null
     await bot.craft(recipe, batches, table)
+    // The server answers a craft with a full resync, and that resync carries the server's cursor.
+    // Give it a moment before deciding what to put away: clicking on the strength of the local
+    // selectedItem is how the result stayed on the cursor while mineflayer believed it was gone.
+    if (live) await sleep(250)
     const cursorAfterCraft = bot.inventory && bot.inventory.selectedItem
       ? { id: bot.inventory.selectedItem.type, count: bot.inventory.selectedItem.count }
       : null
+    const serverCursorAfterCraft = cursorTrack ? cursorTrack.current() : null
     const putAway = live
-      ? await putAwayCursor(bot, () => { deliveryAttempted = true })
+      ? await putAwayCursor(bot, () => { deliveryAttempted = true }, serverCursorAfterCraft)
       : { needed: false, ok: null }
     deliveryAttempted = true
     const snapshotAfter = craftSnapshot(bot)
