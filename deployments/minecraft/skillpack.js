@@ -424,19 +424,19 @@ define('craft', {
     const wantId = recipe.result && recipe.result.id
     // Server-backed view of the player inventory: seeded before the craft, then moved only by server
     // packets. A resync that merely re-sends what we already had produces no delta and confirms nothing.
-    const serverSlots = live ? copyServerSlots(bot) : null
-    const serverBefore = live ? countByType(serverSlots) : null
+    // Before: the inventory as the server last described it (nothing is in flight yet).
+    // After: the contents of the server's own full resync. No local shadow to drift or blank,
+    // and a resync that merely repeats what we had produces a zero delta and confirms nothing.
+    const serverBefore = live ? countByType(copyServerSlots(bot)) : null
     const recipeDelta = (recipe && recipe.delta) || []
     const updatePromise = live
       ? waitForInventoryUpdate(bot, 2500, {
         accept: (packetName, packet) => {
-          applyServerPacket(serverSlots, packetName, packet)
-          const now = countByType(serverSlots)
-          const ok = deltaMatches(serverBefore, now, recipeDelta)
+          if (packetName !== 'window_items' || packet.windowId !== 0) return false
+          const counts = countByType((packet.items || []).map(notchEntry))
+          const ok = deltaMatches(serverBefore, counts, recipeDelta)
           if (process.env.PACKET_DEBUG) {
-            console.log('[accept] ' + packetName + ' ok=' + ok +
-              ' before=' + JSON.stringify({ 36: serverBefore[36] || 0, 134: serverBefore[134] || 0, 332: serverBefore[332] || 0 }) +
-              ' after=' + JSON.stringify({ 36: now[36] || 0, 134: now[134] || 0, 332: now[332] || 0 }))
+            console.log('[accept] resync ok=' + ok + ' after=' + JSON.stringify(counts))
           }
           return ok
         },
@@ -464,7 +464,7 @@ define('craft', {
       status: 'arrived',
       evidence: {
         verified: gained >= args.count && confirmed, gained, wanted: args.count, batches, perCraft, usedTable: !!table,
-        inventoryUpdate: update, recipeDelta, serverDelta: live ? idDelta(serverBefore, countByType(serverSlots)) : null,
+        inventoryUpdate: update, recipeDelta,
         recipe: {
           resultId: recipe.result && recipe.result.id,
           resultCount: perCraft,
