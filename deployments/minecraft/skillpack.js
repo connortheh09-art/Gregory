@@ -41,7 +41,74 @@ function packetMentionsItem(packet, wantId) {
   return false
 }
 
-function waitForInventoryUpdate(bot, deadlineMs, { itemId: wantId } = {}) {
+// The player inventory as the SERVER described it: seeded from the slots at craft start, then updated
+// only from server packets. Mineflayer's own bag is not used here, because it already contains the
+// client's predicted output — and a predicted craft must never become its own receipt.
+function serverInvToWindowSlot (slotId) {
+  if (slotId <= 8) return slotId + 36
+  if (slotId >= 36 && slotId <= 39) return 44 - slotId
+  if (slotId === 40) return 45
+  return slotId
+}
+
+function copyServerSlots (bot) {
+  const slots = (bot.inventory && bot.inventory.slots) || []
+  return slots.map(item => (item ? { type: item.type, count: item.count } : null))
+}
+
+function countByType (slots) {
+  const counts = {}
+  for (const item of slots) {
+    if (!item || !item.count) continue
+    counts[item.type] = (counts[item.type] || 0) + item.count
+  }
+  return counts
+}
+
+function applyServerPacket (slots, packetName, packet) {
+  if (!slots || !packet) return
+  if (packetName === 'window_items') {
+    if (packet.windowId !== 0) return
+    const items = (packet.items || []).map(notchEntry)
+    slots.length = 0
+    for (const item of items) slots.push(item)
+    return
+  }
+  if (packetName === 'set_slot') {
+    if (packet.windowId !== 0) return
+    if (packet.slot < 0 || packet.slot >= slots.length) return
+    slots[packet.slot] = notchEntry(packet.item)
+    return
+  }
+  if (packetName === 'set_player_inventory') {
+    const index = serverInvToWindowSlot(packet.slotId)
+    if (index < 0 || index >= slots.length) return
+    slots[index] = notchEntry(packet.contents)
+  }
+}
+
+function notchEntry (item) {
+  const id = notchId(item)
+  if (id === null) return null
+  return { type: id, count: item.count || 0 }
+}
+
+// Compare the server-backed bag against the recipe's own delta: output must rise by its count and
+// every ingredient must fall by its count. A resync that merely re-sends items we already had
+// matches nothing, which is the difference between "the server agrees a craft happened" and
+// "the server mentioned an item".
+function deltaMatches (before, after, recipeDelta) {
+  if (!Array.isArray(recipeDelta) || !recipeDelta.length) return false
+  for (const entry of recipeDelta) {
+    const was = before[entry.id] || 0
+    const now = after[entry.id] || 0
+    if (entry.count > 0 && now - was < entry.count) return false
+    if (entry.count < 0 && was - now < -entry.count) return false
+  }
+  return true
+}
+
+function waitForInventoryUpdate(bot, deadlineMs, { itemId: wantId, accept } = {}) {
   return new Promise(resolve => {
     const client = bot && bot._client
     if (!client || typeof client.on !== 'function') {
@@ -51,9 +118,10 @@ function waitForInventoryUpdate(bot, deadlineMs, { itemId: wantId } = {}) {
     const started = Date.now()
     let done = false
     const off = () => names.forEach(name => client.removeListener(name, onPacket))
-    const onPacket = packet => {
+    const onPacket = (packet, name) => {
       if (done) return
-      if (!packetMentionsItem(packet, wantId)) return
+      if (accept && accept(name, packet) !== true) return
+      if (!accept && !packetMentionsItem(packet, wantId)) return
       done = true
       off()
       clearTimeout(timer)
@@ -65,7 +133,7 @@ function waitForInventoryUpdate(bot, deadlineMs, { itemId: wantId } = {}) {
       off()
       resolve({ updates: 0, ms: Date.now() - started, source: 'timeout' })
     }, deadlineMs)
-    names.forEach(name => client.on(name, onPacket))
+    names.forEach(name => client.on(name, packet => onPacket(packet, name)))
   })
 }
 
@@ -337,7 +405,19 @@ define('craft', {
     // Subscribe BEFORE the craft: the server's inventory update can land while craft() is still
     // running, and a listener attached afterwards only ever sees the timeout.
     const wantId = recipe.result && recipe.result.id
-    const updatePromise = live ? waitForInventoryUpdate(bot, 2500, { itemId: wantId }) : null
+    // Server-backed view of the player inventory: seeded before the craft, then moved only by server
+    // packets. A resync that merely re-sends what we already had produces no delta and confirms nothing.
+    const serverSlots = live ? copyServerSlots(bot) : null
+    const serverBefore = live ? countByType(serverSlots) : null
+    const recipeDelta = (recipe && recipe.delta) || []
+    const updatePromise = live
+      ? waitForInventoryUpdate(bot, 2500, {
+        accept: (packetName, packet) => {
+          applyServerPacket(serverSlots, packetName, packet)
+          return deltaMatches(serverBefore, countByType(serverSlots), recipeDelta)
+        },
+      })
+      : null
     await bot.craft(recipe, batches, table)
     const snapshotAfter = craftSnapshot(bot)
     // The local prediction and the server's own update are different facts; wait for the latter.
@@ -360,7 +440,7 @@ define('craft', {
       status: 'arrived',
       evidence: {
         verified: gained >= args.count && confirmed, gained, wanted: args.count, batches, perCraft, usedTable: !!table,
-        inventoryUpdate: update,
+        inventoryUpdate: update, recipeDelta, serverDelta: live ? idDelta(serverBefore, countByType(serverSlots)) : null,
         recipe: {
           resultId: recipe.result && recipe.result.id,
           resultCount: perCraft,
@@ -497,4 +577,4 @@ define('toss', {
   },
 })
 
-module.exports = { waitForInventoryUpdate, packetMentionsItem }
+module.exports = { waitForInventoryUpdate, packetMentionsItem, copyServerSlots, countByType, applyServerPacket, deltaMatches }

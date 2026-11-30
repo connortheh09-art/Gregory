@@ -91,3 +91,50 @@ test('a bot with no packet client cannot confirm anything', async () => {
   assert.strictEqual(seen.updates, 0)
   assert.strictEqual(seen.source, 'no_client')
 })
+
+// Gordon's false positive: he already owns a table, so a resync that re-sends it mentions item 332.
+// Nothing changed, so the server-backed delta is zero and the craft must stay unverified.
+test('a resync containing only the pre-existing table does not verify', async () => {
+  const { EventEmitter } = require('node:events')
+  const { waitForInventoryUpdate, copyServerSlots, countByType, applyServerPacket, deltaMatches } = require('../skillpack')
+  const client = new EventEmitter()
+  const slots = new Array(46).fill(null)
+  slots[36] = { type: 332, count: 1, name: 'crafting_table' }
+  slots[37] = { type: 36, count: 8, name: 'oak_planks' }
+  const bot = { _client: client, inventory: { slots } }
+  const serverSlots = copyServerSlots(bot)
+  const serverBefore = countByType(serverSlots)
+  const recipeDelta = [{ id: 36, count: -4 }, { id: 332, count: 1 }]
+  // Same contents, re-sent. Prediction may have shown +1 table locally; the server says otherwise.
+  setTimeout(() => client.emit('window_items', { windowId: 0, items: [{ itemId: 332, count: 1 }, { itemId: 36, count: 8 }] }), 10)
+  const seen = await waitForInventoryUpdate(bot, 200, {
+    accept: (name, packet) => {
+      applyServerPacket(serverSlots, name, packet)
+      return deltaMatches(serverBefore, countByType(serverSlots), recipeDelta)
+    },
+  })
+  assert.strictEqual(seen.updates, 0)
+  assert.strictEqual(seen.source, 'timeout')
+})
+
+test('a server-backed delta matching the recipe verifies the craft', async () => {
+  const { EventEmitter } = require('node:events')
+  const { waitForInventoryUpdate, copyServerSlots, countByType, applyServerPacket, deltaMatches } = require('../skillpack')
+  const client = new EventEmitter()
+  const slots = new Array(46).fill(null)
+  slots[36] = { type: 36, count: 8, name: 'oak_planks' }
+  const bot = { _client: client, inventory: { slots } }
+  const serverSlots = copyServerSlots(bot)
+  const serverBefore = countByType(serverSlots)
+  const recipeDelta = [{ id: 36, count: -4 }, { id: 332, count: 1 }]
+  setTimeout(() => client.emit('set_slot', { windowId: 0, slot: 36, item: { itemId: 36, count: 4 } }), 10)
+  setTimeout(() => client.emit('set_slot', { windowId: 0, slot: 37, item: { itemId: 332, count: 1 } }), 20)
+  const seen = await waitForInventoryUpdate(bot, 500, {
+    accept: (name, packet) => {
+      applyServerPacket(serverSlots, name, packet)
+      return deltaMatches(serverBefore, countByType(serverSlots), recipeDelta)
+    },
+  })
+  assert.strictEqual(seen.updates, 1)
+  assert.strictEqual(seen.source, 'server_packet')
+})
