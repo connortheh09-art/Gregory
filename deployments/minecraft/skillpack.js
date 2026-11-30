@@ -58,9 +58,12 @@ function copyServerSlots (bot) {
 
 function countByType (slots) {
   const counts = {}
-  for (const item of slots) {
+  for (const item of slots || []) {
     if (!item || !item.count) continue
-    counts[item.type] = (counts[item.type] || 0) + item.count
+    // Slots arrive in two shapes: our own entries ({type}) and raw notch items ({itemId}).
+    const id = item.type !== undefined ? item.type : notchId(item)
+    if (id === null || id === undefined || id < 0) continue
+    counts[id] = (counts[id] || 0) + item.count
   }
   return counts
 }
@@ -69,7 +72,10 @@ function applyServerPacket (slots, packetName, packet) {
   if (!slots || !packet) return
   if (packetName === 'window_items') {
     if (packet.windowId !== 0) return
+    // A full resync replaces the whole player inventory, but a resync that carries nothing we
+    // recognise must not be allowed to blank the shadow into a false "zero delta".
     const items = (packet.items || []).map(notchEntry)
+    if (!items.some(Boolean)) return
     slots.length = 0
     for (const item of items) slots.push(item)
     return
