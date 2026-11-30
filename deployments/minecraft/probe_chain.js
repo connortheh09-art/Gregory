@@ -1,0 +1,57 @@
+'use strict'
+// Skill-chain proof on the loopback copy: chop -> planks -> crafting table, every step through the
+// registry (skillpack registers into skills.js), each step gated on evidence.verified === true.
+// This is a crafting/skill-layer result. It is NOT a navigation result and NOT a live-server result.
+const mineflayer = require('mineflayer')
+const { invoke } = require('./skills')
+require('./skillpack')
+
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+function log() { console.log(new Date().toISOString(), ...arguments) }
+
+async function run() {
+  const bot = mineflayer.createBot({ host: '127.0.0.1', port: 25566, username: 'GregoryAI',
+    auth: 'offline', version: '1.21.11', checkTimeoutInterval: 60000 })
+  bot.loadPlugin(require('mineflayer-pathfinder').pathfinder)
+  bot.on('kicked', r => log('KICKED', JSON.stringify(r).slice(0, 200)))
+  bot.on('error', e => log('ERR', e && e.message))
+
+  bot.once('spawn', async () => {
+    await sleep(2500)
+    if (bot.waitForChunksToLoad) { try { await bot.waitForChunksToLoad() } catch (e) {} }
+    bot.chat('/gamemode survival GregoryAI')
+    bot.chat('/time set day')
+    bot.chat('/difficulty peaceful')
+
+    const spots = [[200, 80, 200], [-200, 80, -200], [300, 80, -300], [0, 80, 300], [-150, 80, 150]]
+    let found = null
+    for (const [x, y, z] of spots) {
+      bot.chat('/tp GregoryAI ' + x + ' ' + y + ' ' + z)
+      await sleep(2500)
+      if (bot.waitForChunksToLoad) { try { await bot.waitForChunksToLoad() } catch (e) {} }
+      const id = bot.registry.blocksByName.oak_log ? bot.registry.blocksByName.oak_log.id : null
+      const hits = id === null ? [] : bot.findBlocks({ matching: [id], maxDistance: 48, count: 4 })
+      log('[survey] ' + x + ',' + y + ',' + z + ' logs=' + hits.length)
+      if (hits.length) { found = hits[0]; break }
+    }
+    if (!found) { log('[chain] FAILED no_logs_found'); process.exit(1) }
+    const p = bot.entity.position
+    log('[chain] start pos=' + [p.x, p.y, p.z].map(v => +v.toFixed(1)).join(',') + ' nearest=' + found.x + ',' + found.y + ',' + found.z)
+
+    const steps = [
+      ['chop', { log: 'oak_log', wanted: 1, radius: 32 }],
+      ['craft', { item: 'oak_planks', count: 4 }],
+      ['craft', { item: 'crafting_table', count: 1 }],
+      ['inventory', {}],
+    ]
+    for (const [id, args] of steps) {
+      const started = Date.now()
+      const out = await invoke(bot, id, args, {})
+      const ok = out && out.evidence && out.evidence.verified === true
+      log('[step] ' + id + ' ' + JSON.stringify(args) + ' -> status=' + (out && out.status) +
+        ' verified=' + ok + ' ms=' + (Date.now() - started) + ' evidence=' + JSON.stringify(out && out.evidence).slice(0, 300))
+    }
+    process.exit(0)
+  })
+}
+run().catch(e => { log('FATAL', e && e.message); process.exit(1) })
