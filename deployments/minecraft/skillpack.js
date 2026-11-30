@@ -16,6 +16,26 @@ const FURNACE_BLOCKS = ['furnace', 'blast_furnace']
 // negative count, so "-1 oak_log" is expected, not a bug. The open question is the crafting grid:
 // mineflayer moves materials through slots 0-4 and predicts the output locally, so a plank left in
 // the grid or a server correction is invisible from the bag alone. Snapshot all of it.
+// A craft is confirmed by the server's own inventory update, not by a sleep. Wait up to a deadline
+// for that update; if it never comes, the craft stays unverified and is never retried automatically,
+// because the materials may already be gone.
+function waitForInventoryUpdate(bot, deadlineMs) {
+  return new Promise(resolve => {
+    const started = Date.now()
+    let done = false
+    const finish = updates => {
+      if (done) return
+      done = true
+      bot.removeListener('windowUpdate', onUpdate)
+      clearTimeout(timer)
+      resolve({ updates, ms: Date.now() - started })
+    }
+    const onUpdate = () => finish(1)
+    const timer = setTimeout(() => finish(0), deadlineMs)
+    bot.once('windowUpdate', onUpdate)
+  })
+}
+
 function craftSnapshot(bot) {
   const slots = []
   for (const index of [36, 37, 38, 39, 40]) {
@@ -111,7 +131,7 @@ define('find_blocks', {
     const id = bot.registry.blocksByName[args.name].id
     const found = bot.findBlocks({ matching: id, maxDistance: args.radius, count: args.count })
     return {
-      status: 'arrived',
+      status: gained >= args.count && confirmed ? 'arrived' : 'unverified',
       evidence: { verified: true, blocks: found.map(p => ({ x: p.x, y: p.y, z: p.z })) },
     }
   },
@@ -282,12 +302,15 @@ define('craft', {
     // The local prediction and the server's own update are different facts; wait for the latter.
     // Only worth waiting when there is a real inventory behind it.
     let snapshotSettled = snapshotAfter
-    if (bot.inventory && bot.inventory.slots) {
-      await sleep(900)
+    let update = { updates: 0, ms: 0 }
+    const live = bot.inventory && bot.inventory.slots
+    if (live) {
+      update = await waitForInventoryUpdate(bot, 2500)
       snapshotSettled = craftSnapshot(bot)
     }
     const afterIds = snapshotSettled.bag
     const gained = (bag(bot)[args.item] || 0) - (before[args.item] || 0)
+    const confirmed = !live || update.updates > 0
     const delta = idDelta(snapshotBefore.bag, afterIds)
     for (const key of Object.keys(delta)) delta[key].name = itemName(bot, Number(key))
     const ingredients = (recipe.ingredients || []).map(i => ({
@@ -296,7 +319,8 @@ define('craft', {
     return {
       status: 'arrived',
       evidence: {
-        verified: gained >= args.count, gained, wanted: args.count, batches, perCraft, usedTable: !!table,
+        verified: gained >= args.count && confirmed, gained, wanted: args.count, batches, perCraft, usedTable: !!table,
+        inventoryUpdate: update,
         recipe: {
           resultId: recipe.result && recipe.result.id,
           resultCount: perCraft,

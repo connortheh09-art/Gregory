@@ -63,7 +63,19 @@ async function run() {
       const out = await invoke(bot, id, args, {})
       const ok = out && out.evidence && out.evidence.verified === true
       log('[step] ' + id + ' ' + JSON.stringify(args) + ' -> status=' + (out && out.status) +
-        ' verified=' + ok + ' ms=' + (Date.now() - started) + ' evidence=' + JSON.stringify(out && out.evidence).slice(0, 300))
+        ' verified=' + ok + ' ms=' + (Date.now() - started))
+      const ev = (out && out.evidence) || {}
+      if (id === 'craft') {
+        // Printed on their own lines so nothing truncates away the trace Gordon asked for.
+        log('  delta=' + JSON.stringify(ev.recipeDelta) + ' upd=' + JSON.stringify(ev.inventoryUpdate))
+        log('  slotsBefore=' + JSON.stringify(ev.slotsBefore))
+        log('  slotsAfter =' + JSON.stringify(ev.slotsAfter))
+        log('  slotsSettled=' + JSON.stringify(ev.slotsSettled))
+        log('  cursor=' + JSON.stringify([ev.cursorBefore, ev.cursorAfter, ev.cursorSettled]))
+        log('  bag=' + JSON.stringify([ev.bagBeforeById, ev.bagAfterById]))
+      } else {
+        log('  evidence=' + JSON.stringify(ev).slice(0, 300))
+      }
     }
     process.exit(0)
   })
