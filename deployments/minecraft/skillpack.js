@@ -76,6 +76,31 @@ define('find_blocks', {
   },
 })
 
+
+// Digging fells the block; the log becomes an item entity on the ground. Walking off without
+// standing on it is how a real drop turns into "dug:1, gained:0" and a false failure.
+async function pickupDrops(bot, itemName) {
+  if (!bot || !bot.entity || !bot.entity.position) return 0
+  const near = (bot.entity && bot.entity.position) || null
+  const drops = Object.values(bot.entities || {}).filter(e =>
+    e && e.name === 'item' && e.position && near && e.position.distanceTo(near) < 8)
+  for (const e of drops) {
+    const label = e.metadata && e.metadata[8] ? e.metadata[8] : null
+    if (itemName && label && label.itemId) {
+      const def = bot.registry && bot.registry.items && bot.registry.items[label.itemId]
+      if (def && def.name && def.name !== itemName) continue
+    }
+    try {
+      if (bot.pathfinder && bot.pathfinder.goto) {
+        const { goals } = require('mineflayer-pathfinder')
+        await bot.pathfinder.goto(new goals.GoalNear(e.position.x, e.position.y, e.position.z, 0))
+      }
+    } catch (error) { /* the wait below still gives pickup a chance */ }
+    await sleep(700)
+  }
+  return drops.length
+}
+
 define('chop', {
   args: {
     log: { type: 'string', default: 'oak_log', maxLength: 64 },
@@ -132,6 +157,8 @@ define('chop', {
       reason = null
       // The server hands the drop over on its own tick; give it a moment before counting.
       await sleep(500)
+      // Then stand on it: a felled trunk drops an item entity, not an inventory slot.
+      if (gained() < args.wanted) await pickupDrops(bot, args.log)
     }
 
     const after = bag(bot)
