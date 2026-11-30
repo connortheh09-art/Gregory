@@ -51,6 +51,22 @@ async function run() {
       log('[tick] pos=' + JSON.stringify({ x: +e.position.x.toFixed(2), y: +e.position.y.toFixed(2), z: +e.position.z.toFixed(2) }) +
         ' onGround=' + e.onGround + ' vel=' + JSON.stringify({ x: +v.x.toFixed(2), y: +v.y.toFixed(2), z: +v.z.toFixed(2) }))
     }, 1000)
+
+    // Six seconds into a stall, describe the ground truth: what is inside him, what is under him,
+    // and whether a manual jump moves him at all.
+    setTimeout(async () => {
+      const pos = bot.entity.position.floored()
+      const at = bot.blockAt(pos)
+      const head = bot.blockAt(pos.offset(0, 1, 0))
+      const under = bot.blockAt(pos.offset(0, -1, 0))
+      log('[who] feet=' + (at && at.name) + ' head=' + (head && head.name) + ' under=' + (under && under.name) +
+        ' inWater=' + bot.entity.isInWater + ' onGround=' + bot.entity.onGround)
+      const before = bot.entity.position.y
+      bot.setControlState('jump', true)
+      await new Promise(r => setTimeout(r, 600))
+      bot.setControlState('jump', false)
+      log('[manualjump] dy=' + (bot.entity.position.y - before).toFixed(2))
+    }, 6000)
     const started = Date.now()
     try {
       await bot.collectBlock.collect(block, { ignoreNoPath: false })
