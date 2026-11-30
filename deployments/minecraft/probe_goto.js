@@ -51,7 +51,7 @@ async function run() {
     } catch (e) { status = 'error ' + (e && e.message) }
     const p = bot.entity.position
     log('[goto] ' + status + ' ms=' + (Date.now() - t0) + ' pathUpdates=' + paths +
-      ' moved=' + Math.hypot(p.x - p0.x, p.z - p0.z).toFixed(2) +
+      ' forced=' + forced + ' moved=' + Math.hypot(p.x - p0.x, p.z - p0.z).toFixed(2) +
       ' end=' + [p.x, p.y, p.z].map(v => +v.toFixed(1)).join(','))
     process.exit(0)
   })
