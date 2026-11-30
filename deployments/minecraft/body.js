@@ -83,6 +83,10 @@ async function main() {
   })
   // 4.x loads plugins per bot, not on the module.
   bot.loadPlugin(pathfinder)
+  bot.on('path_update', (r) => {
+    const n = r && r.path ? r.path.length : 0
+    console.log('[path]', r && r.status, 'nodes=' + n, 'time=' + (r && r.time) + 'ms')
+  })
 
   bot.on('error', error => log('ERR ' + (error && error.message)))
   bot.on('kicked', reason => log('KICKED ' + JSON.stringify(reason).slice(0, 300)))
@@ -99,6 +103,8 @@ async function main() {
 
   bot.once('spawn', () => {
     log('SPAWN ' + JSON.stringify(bot.entity.position))
+    const mv = bot.pathfinder && bot.pathfinder.movements
+    if (mv) console.log('[movements] canDig=' + mv.canDig + ' allowParkour=' + mv.allowParkour + ' scafolding=' + mv.scafoldingBlocks.length + ' digCost=' + mv.digCost)
     const runner = new ActionRunner(bot)
     const server = createServer({
       runner,
