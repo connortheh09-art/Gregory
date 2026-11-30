@@ -19,6 +19,15 @@ async function run() {
   bot.once('spawn', async () => {
     await sleep(2500)
     if (bot.waitForChunksToLoad) { try { await bot.waitForChunksToLoad() } catch (e) {} }
+    // Grady's workaround: never let the pathfinder plan a dig. Travel by walking/jumping around
+    // obstacles; only the skill's own target block is ever dug.
+    if (process.env.NODIG === '1') {
+      const { Movements } = require('mineflayer-pathfinder')
+      const m = new Movements(bot)
+      m.canDig = false
+      bot.pathfinder.setMovements(m)
+      log('[movements] canDig=false')
+    }
     bot.chat('/gamemode survival GregoryAI')
     bot.chat('/time set day')
     bot.chat('/difficulty peaceful')
@@ -35,8 +44,10 @@ async function run() {
       if (hits.length) { found = hits[0]; break }
     }
     if (!found) { log('[chain] FAILED no_logs_found'); process.exit(1) }
-    // Stand beside the trunk: this test is the skill chain, not a long-range navigation proof.
-    bot.chat('/tp GregoryAI ' + (found.x + 1) + ' ' + (found.y + 1) + ' ' + (found.z + 1))
+    // Stand beside the trunk unless DISTANT=1, which is the travel question, not the craft question.
+    if (process.env.DISTANT !== '1') {
+      bot.chat('/tp GregoryAI ' + (found.x + 1) + ' ' + (found.y + 1) + ' ' + (found.z + 1))
+    }
     await sleep(2500)
     const p = bot.entity.position
     log('[chain] start pos=' + [p.x, p.y, p.z].map(v => +v.toFixed(1)).join(',') + ' nearest=' + found.x + ',' + found.y + ',' + found.z)
