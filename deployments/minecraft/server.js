@@ -69,14 +69,28 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
     return header.startsWith('Bearer ') && header.slice(7) === token
   }
 
+  // The skill currently holding the body, so a death or an owner stop can end it instead of
+  // letting it keep walking and digging for a player who no longer exists.
+  let activeSkill = null
+
   const dispatch = (intent, id) => {
     const action = intent && intent.action
     const run = async () => {
       // Skills are the only path that can claim a world change happened: they verify before and
       // after, and anything short of `arrived` + verified:true comes back as a failure here.
       if (intent && intent.skill) {
-        const outcome = await invoke(runner.bot, intent.skill, intent.args || {}, { runner, signal: intent.signal })
-        return Object.assign({ token: id, skill: intent.skill }, outcome)
+        const controller = new AbortController()
+        activeSkill = { id, controller, reason: null }
+        try {
+          const outcome = await invoke(runner.bot, intent.skill, intent.args || {}, {
+            runner,
+            signal: controller.signal,
+            abortReason: () => (activeSkill && activeSkill.id === id ? activeSkill.reason : null),
+          })
+          return Object.assign({ token: id, skill: intent.skill }, outcome)
+        } finally {
+          if (activeSkill && activeSkill.id === id) activeSkill = null
+        }
       }
       if (action === 'goto') return runner.goto(id, intent.position, { within: intent.within })
       if (action === 'follow') return runner.follow(id, intent.entity, { range: intent.range })
@@ -114,15 +128,26 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
         return reply(res, 202, { ok: true, token: id })
       }
       if (req.method === 'POST' && url.pathname === '/stop') {
+        // Stop has to end the skill too, not just release the pathfinder under it.
+        const interrupted = server.interrupt('stopped')
         const outcome = runner.stop()
         record(Object.assign({ source: 'stop' }, outcome))
-        return reply(res, 200, { ok: true, outcome })
+        return reply(res, 200, { ok: true, outcome, interrupted })
       }
       return reply(res, 404, { ok: false, error: 'no route' })
     } catch (error) {
       return reply(res, 400, { ok: false, error: String((error && error.message) || error) })
     }
   })
+  // Outside the request path: the owner said stop, or the bot died. Either way the running
+  // skill has to see it, and the outcome has to say why it ended.
+  server.interrupt = reason => {
+    if (!activeSkill) return { interrupted: false }
+    activeSkill.reason = reason || 'interrupted'
+    activeSkill.controller.abort()
+    return { interrupted: true, token: activeSkill.id, reason: activeSkill.reason }
+  }
+
   server.on('clientError', (err, socket) => socket.destroy())
   return server
 }

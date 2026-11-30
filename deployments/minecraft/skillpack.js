@@ -33,7 +33,13 @@ function aborted(context) {
   return !!(context && context.signal && context.signal.aborted)
 }
 
-const CANCELLED = { status: 'cancelled', evidence: { verified: false, reason: 'aborted' } }
+// A stop the owner asked for is a cancellation. A stop the game imposed (death) is a failure:
+// the action did not happen and the caller must not read it as "we chose to stop".
+function cancelled(context) {
+  const reason = (context && context.abortReason && context.abortReason()) || 'aborted'
+  if (reason === 'died') return { status: 'failed', evidence: { verified: false, reason: 'died' } }
+  return { status: 'cancelled', evidence: { verified: false, reason } }
+}
 
 define('inventory', {
   args: {},
@@ -83,7 +89,7 @@ define('chop', {
     let reason = null
 
     while (dug < args.wanted) {
-      if (aborted(context)) return CANCELLED
+      if (aborted(context)) return cancelled(context)
       const block = bot.findBlock({ matching: blockId, maxDistance: args.radius })
       if (!block) { reason = 'no_more_logs'; break }
       try {
@@ -95,7 +101,7 @@ define('chop', {
         reason = 'unreachable'
         break
       }
-      if (aborted(context)) return CANCELLED
+      if (aborted(context)) return cancelled(context)
       try {
         await bot.dig(block)
       } catch (error) {
@@ -142,7 +148,7 @@ define('mine', {
       wanted: args.wanted,
       shouldStop: () => aborted(context),
     })
-    if (outcome.status === 'cancelled') return CANCELLED
+    if (outcome.status === 'cancelled') return cancelled(context)
     const after = bag(bot)
     const delta = {}
     for (const name of Object.keys(after)) {
@@ -171,7 +177,7 @@ define('craft', {
     return { ok: true }
   },
   async run(bot, args, context = {}) {
-    if (aborted(context)) return CANCELLED
+    if (aborted(context)) return cancelled(context)
     const id = itemId(bot, args.item)
     const table = context.table !== undefined ? context.table : nearby(bot, ['crafting_table'], 4)
     const recipe = bot.recipesFor(id, null, 1, table)[0]
@@ -179,7 +185,7 @@ define('craft', {
     // needs one batch for 4 wanted, not four.
     const perCraft = (recipe.result && recipe.result.count) || 1
     const batches = Math.ceil(args.count / perCraft)
-    if (aborted(context)) return CANCELLED
+    if (aborted(context)) return cancelled(context)
     const before = bag(bot)
     await bot.craft(recipe, batches, table)
     const gained = (bag(bot)[args.item] || 0) - (before[args.item] || 0)
@@ -213,7 +219,7 @@ define('smelt', {
     return { ok: true, furnace }
   },
   async run(bot, args, context = {}) {
-    if (aborted(context)) return CANCELLED
+    if (aborted(context)) return cancelled(context)
     const source = SMELT[args.item] && SMELT[args.item].from
     if (!source) return { status: 'failed', evidence: { verified: false, reason: 'no_smelt_recipe' } }
     const furnaceBlock = context.furnace || nearby(bot, FURNACE_BLOCKS, 4)
@@ -285,13 +291,13 @@ define('toss', {
     return { ok: true }
   },
   async run(bot, args, context = {}) {
-    if (aborted(context)) return CANCELLED
+    if (aborted(context)) return cancelled(context)
     const before = bag(bot)
     // Face the recipient when we know where they are, so the drop lands near them.
     if (context.target && bot.entity && bot.lookAt) {
       try { await bot.lookAt(context.target.offset(0, 1.6, 0), true) } catch (error) { /* aim is best effort */ }
       // lookAt is an await: the turn may have been abandoned while we were turning.
-      if (aborted(context)) return CANCELLED
+      if (aborted(context)) return cancelled(context)
     }
     await bot.toss(itemId(bot, args.item), null, args.count)
     const lost = (before[args.item] || 0) - (bag(bot)[args.item] || 0)

@@ -27,7 +27,7 @@ async function withServer(fn) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}`
   try {
-    await fn(base, runner)
+    await fn(base, runner, server)
   } finally {
     await new Promise(resolve => server.close(resolve))
   }
@@ -156,5 +156,50 @@ test('a skill that arrives without proof is reported unverified, not successful'
     const event = out.events.find(e => e.token === 's2')
     assert.strictEqual(event.status, 'unverified')
     assert.strictEqual(event.evidence.verified, false)
+  })
+})
+
+test('a death ends the running skill as failed:died, not as a quiet cancel', async () => {
+  const { define } = require('../skills')
+  define('probe_slow', {
+    args: {},
+    timeoutMs: 5000,
+    check: async () => ({ ok: true }),
+    run: async (bot, args, context) => {
+      await new Promise(resolve => setTimeout(resolve, 200))
+      if (context.signal.aborted) {
+        const reason = context.abortReason()
+        return reason === 'died'
+          ? { status: 'failed', evidence: { verified: false, reason: 'died' } }
+          : { status: 'cancelled', evidence: { verified: false, reason } }
+      }
+      return { status: 'arrived', evidence: { verified: true } }
+    },
+  })
+  await withServer(async (base, runner, server) => {
+    runner.bot = {}
+    await fetch(`${base}/act`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 's3', intent: { skill: 'probe_slow' } }),
+    })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const interrupted = server.interrupt('died')
+    assert.strictEqual(interrupted.interrupted, true)
+    await new Promise(resolve => setTimeout(resolve, 300))
+    const out = await (await fetch(`${base}/outcomes?since=0`, { headers })).json()
+    const event = out.events.find(e => e.token === 's3')
+    assert.strictEqual(event.status, 'failed')
+    assert.strictEqual(event.evidence.reason, 'died')
+  })
+})
+
+test('stop ends the running skill and says what it interrupted', async () => {
+  await withServer(async (base, runner, server) => {
+    runner.bot = {}
+    const stopped = await (await fetch(`${base}/stop`, { method: 'POST', headers })).json()
+    assert.strictEqual(stopped.ok, true)
+    assert.strictEqual(stopped.interrupted.interrupted, false)
+    assert.strictEqual(typeof server.interrupt, 'function')
   })
 })

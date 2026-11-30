@@ -87,7 +87,13 @@ async function main() {
   bot.on('error', error => log('ERR ' + (error && error.message)))
   bot.on('kicked', reason => log('KICKED ' + JSON.stringify(reason).slice(0, 300)))
   bot.on('end', reason => log('END ' + reason))
-  bot.on('death', () => log('DEATH at ' + JSON.stringify(bot.entity && bot.entity.position)))
+  let interrupt = null
+  bot.on('death', () => {
+    log('DEATH at ' + JSON.stringify(bot.entity && bot.entity.position))
+    // Dying ends the action. The items are on the ground where he fell, so whatever runs next
+    // re-reads the bag rather than trusting the count it had a moment ago.
+    if (interrupt) log('INTERRUPT ' + JSON.stringify(interrupt('died')))
+  })
   // Chat is observed, never answered here: replies belong to the Core, not the body.
   bot.on('chat', (username, message) => log('CHAT ' + username + ': ' + String(message).slice(0, 200)))
 
@@ -100,6 +106,7 @@ async function main() {
       token: SECRET,
       host: '127.0.0.1',
     })
+    interrupt = server.interrupt
     server.on('error', error => log('HTTP_ERR ' + (error && error.message)))
     server.listen(BIND_PORT, '127.0.0.1', () => log('BODY listening 127.0.0.1:' + BIND_PORT))
   })

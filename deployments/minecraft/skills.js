@@ -97,7 +97,16 @@ async function invoke(bot, id, args = {}, context = {}) {
   // A timeout must stop the work, not just stop listening to it. The signal is handed to the
   // skill so it can refuse to take another step after the turn has been abandoned.
   const controller = new AbortController()
-  const signal = controller.signal
+  // The caller may abort for its own reasons (the body died, the owner said stop). Keep that
+  // signal alongside the timeout one, or a death would be invisible to a running skill.
+  const external = context && context.signal
+  const signal = external && typeof AbortSignal.any === 'function'
+    ? AbortSignal.any([external, controller.signal])
+    : controller.signal
+  if (external && external.aborted) {
+    const reason = (context.abortReason && context.abortReason()) || 'aborted'
+    return { status: 'failed', skill: id, durationMs: 0, evidence: { verified: false, reason } }
+  }
   const runContext = Object.assign({}, context, { signal })
   const budget = Number.isFinite(context && context.timeoutMs) ? context.timeoutMs : skill.timeoutMs
   let outcome
