@@ -5,7 +5,8 @@
   "description": "Mineflayer body for Gregory: exact state out, bounded actions in, confirmed outcomes only.",
   "main": "runner.js",
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "postinstall": "patch-package"
   },
   "dependencies": {
     "minecraft-data": "^3.119.0",
@@ -13,5 +14,8 @@
     "mineflayer-pathfinder": "^2.4.5",
     "vec3": "^0.1.7",
     "prismarine-auth": "^3.1.1"
+  },
+  "devDependencies": {
+    "patch-package": "^8.0.0"
   }
 }
