@@ -35,6 +35,9 @@ async function run() {
       if (hits.length) { found = hits[0]; break }
     }
     if (!found) { log('[chain] FAILED no_logs_found'); process.exit(1) }
+    // Stand beside the trunk: this test is the skill chain, not a long-range navigation proof.
+    bot.chat('/tp GregoryAI ' + (found.x + 1) + ' ' + (found.y + 1) + ' ' + (found.z + 1))
+    await sleep(2500)
     const p = bot.entity.position
     log('[chain] start pos=' + [p.x, p.y, p.z].map(v => +v.toFixed(1)).join(',') + ' nearest=' + found.x + ',' + found.y + ',' + found.z)
 
