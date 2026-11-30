@@ -9,6 +9,31 @@ const { SMELT } = require('./prereq')
 
 const FURNACE_BLOCKS = ['furnace', 'blast_furnace']
 
+// Gordon's point: "oak_planks went 4 -> 3" cannot distinguish leftover stock, mixed plank
+// inputs, and a reporting bug. Count the whole bag by item id, before and after, and name the
+// recipe actually chosen.
+function bagById(bot) {
+  const out = {}
+  const items = (bot.inventory && bot.inventory.items) ? bot.inventory.items() : []
+  for (const it of items) out[it.type] = (out[it.type] || 0) + it.count
+  return out
+}
+
+function itemName(bot, id) {
+  const item = bot.registry && bot.registry.items && bot.registry.items[id]
+  return (item && item.name) || String(id)
+}
+
+function idDelta(before, after) {
+  const out = {}
+  const keys = new Set(Object.keys(before).concat(Object.keys(after)))
+  for (const key of keys) {
+    const change = (after[key] || 0) - (before[key] || 0)
+    if (change !== 0) out[key] = { name: null, change }
+  }
+  return out
+}
+
 function bag(bot) {
   return countBag(bot)
 }
@@ -235,11 +260,29 @@ define('craft', {
     const batches = Math.ceil(args.count / perCraft)
     if (aborted(context)) return cancelled(context)
     const before = bag(bot)
+    const beforeIds = bagById(bot)
     await bot.craft(recipe, batches, table)
+    const afterIds = bagById(bot)
     const gained = (bag(bot)[args.item] || 0) - (before[args.item] || 0)
+    const delta = idDelta(beforeIds, afterIds)
+    for (const key of Object.keys(delta)) delta[key].name = itemName(bot, Number(key))
+    const ingredients = (recipe.ingredients || []).map(i => ({
+      id: i.id, name: itemName(bot, i.id), count: i.count,
+    }))
     return {
       status: 'arrived',
-      evidence: { verified: gained >= args.count, gained, wanted: args.count, batches, perCraft, usedTable: !!table },
+      evidence: {
+        verified: gained >= args.count, gained, wanted: args.count, batches, perCraft, usedTable: !!table,
+        recipe: {
+          resultId: recipe.result && recipe.result.id,
+          resultCount: perCraft,
+          ingredients,
+          inShape: (recipe.inShape || []).map(row => row.map(c => (c ? c.id : null))),
+        },
+        bagBeforeById: beforeIds,
+        bagAfterById: afterIds,
+        idDelta: delta,
+      },
     }
   },
 })
