@@ -12,6 +12,22 @@ const FURNACE_BLOCKS = ['furnace', 'blast_furnace']
 // Gordon's point: "oak_planks went 4 -> 3" cannot distinguish leftover stock, mixed plank
 // inputs, and a reporting bug. Count the whole bag by item id, before and after, and name the
 // recipe actually chosen.
+// Gordon: a shaped recipe's inputs live in inShape, and prismarine-recipe writes consumption as a
+// negative count, so "-1 oak_log" is expected, not a bug. The open question is the crafting grid:
+// mineflayer moves materials through slots 0-4 and predicts the output locally, so a plank left in
+// the grid or a server correction is invisible from the bag alone. Snapshot all of it.
+function craftSnapshot(bot) {
+  const slots = []
+  for (const index of [36, 37, 38, 39, 40]) {
+    const slot = bot.inventory && bot.inventory.slots ? bot.inventory.slots[index] : null
+    slots.push(slot ? { id: slot.type, name: itemName(bot, slot.type), count: slot.count } : null)
+  }
+  const cursor = bot.inventory && bot.inventory.selectedItem
+    ? { id: bot.inventory.selectedItem.type, name: itemName(bot, bot.inventory.selectedItem.type), count: bot.inventory.selectedItem.count }
+    : null
+  return { bag: bagById(bot), slots0to4: slots, cursor }
+}
+
 function bagById(bot) {
   const out = {}
   const items = (bot.inventory && bot.inventory.items) ? bot.inventory.items() : []
@@ -260,9 +276,13 @@ define('craft', {
     const batches = Math.ceil(args.count / perCraft)
     if (aborted(context)) return cancelled(context)
     const before = bag(bot)
-    const beforeIds = bagById(bot)
+    const snapshotBefore = craftSnapshot(bot)
     await bot.craft(recipe, batches, table)
-    const afterIds = bagById(bot)
+    const snapshotAfter = craftSnapshot(bot)
+    // The local prediction and the server's own update are different facts; wait for the latter.
+    await sleep(900)
+    const snapshotSettled = craftSnapshot(bot)
+    const afterIds = snapshotSettled.bag
     const gained = (bag(bot)[args.item] || 0) - (before[args.item] || 0)
     const delta = idDelta(beforeIds, afterIds)
     for (const key of Object.keys(delta)) delta[key].name = itemName(bot, Number(key))
@@ -279,9 +299,16 @@ define('craft', {
           ingredients,
           inShape: (recipe.inShape || []).map(row => row.map(c => (c ? c.id : null))),
         },
-        bagBeforeById: beforeIds,
+        recipeDelta: (recipe.delta || []).map(d => ({ id: d.id, name: itemName(bot, d.id), count: d.count })),
+        bagBeforeById: snapshotBefore.bag,
         bagAfterById: afterIds,
         idDelta: delta,
+        slotsBefore: snapshotBefore.slots0to4,
+        slotsAfter: snapshotAfter.slots0to4,
+        slotsSettled: snapshotSettled.slots0to4,
+        cursorBefore: snapshotBefore.cursor,
+        cursorAfter: snapshotAfter.cursor,
+        cursorSettled: snapshotSettled.cursor,
       },
     }
   },
