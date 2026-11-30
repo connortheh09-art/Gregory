@@ -141,8 +141,11 @@ class HttpExecutor:
         skills = tuple(skill for skill in PUBLIC_SKILLS if isinstance(advertised, list) and skill in advertised)
         if chat_turn is not None and (observed.get('chatTurn') or {}).get('id') != chat_turn:
             raise ExecutorRefused('chat turn expired')
+        trial = observed['state'].get('log_search_radius')
+        if chat_turn is not None and not trial:
+            skills = tuple(skill for skill in skills if skill == 'craft')
         answer = decide(core, question, observed['state'], recipe_lookup=recipe_lookup,
-                        skills=skills if chat_turn is None else tuple(s for s in skills if s == 'craft'),
+                        skills=skills,
                         chat=chat_turn is not None)
         with self._turn_lock:
             if generation != self._stop_generation:
@@ -184,6 +187,10 @@ class HttpExecutor:
 
     @staticmethod
     def _chat_intent(intent, state):
+        if intent['action'] == 'collect_block' and state.get('log_search_radius'):
+            if any(row['id'] == intent['block'] for row in state.get('destinations', ())):
+                return intent
+            raise ExecutorRefused('log not observed in loaded chunks')
         if intent['action'] in ('goto', 'follow'):
             return intent
         if intent['action'] != 'craft' or (intent['item'], intent['count']) not in (

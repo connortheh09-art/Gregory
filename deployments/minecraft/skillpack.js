@@ -609,7 +609,7 @@ define('collect_block', {
     })
     try {
       context.signal.throwIfAborted()
-      const collected = await collectBlock(scoped, block)
+      const collected = await collectBlock(scoped, block, 1, null, bot.logCollectionRadius)
       if (aborted(context)) return cancelled(context)
       const verified = collected && await tracker.wait(1500)
       if (aborted(context)) return cancelled(context)

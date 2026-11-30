@@ -158,6 +158,7 @@ class IntentView:
             raise ValueError('bounded view required')
         self.view = deepcopy(view)
         self.players, self.destinations = {}, {}
+        self.approach = {}
         for prefix, field, table in (('P', 'players', self.players), ('D', 'destinations', self.destinations)):
             for index, row in enumerate(self.view.get(field) or [], 1):
                 if not isinstance(row, dict):
@@ -167,6 +168,8 @@ class IntentView:
                     table[label] = _word(row.get('name'), 64, 'player name')
                 else:
                     table[label] = (_word(row.get('id'), 40, 'destination id'), _position(row))
+                    if 'within' in row:
+                        self.approach[label] = _num(row['within'], 1, 3, 'approach distance')
                 row['id'] = label
         self.action = self.view.get('action') or {}
 
@@ -187,9 +190,11 @@ class IntentView:
         if recipe_lookup:
             choices.append(obj(dict(action=enum(['check_recipe']), item=dict(type='string', minLength=1, maxLength=64),
                                     count=dict(type='integer', minimum=1, maximum=64))))
-        if 'collect_block' in skills:
+        observed_logs = [name for name, _ in self.destinations.values() if name.endswith('_log')]
+        if 'collect_block' in skills and (not chat or observed_logs):
             choices.append(obj(dict(action=enum(['collect_block']),
-                                    block=dict(type='string', pattern=r'^[a-z0-9_]+_log$', maxLength=64))))
+                                    block=enum(observed_logs) if chat else
+                                    dict(type='string', pattern=r'^[a-z0-9_]+_log$', maxLength=64))))
         if chat and 'craft' in skills:
             for item, count in (('oak_planks', 4), ('crafting_table', 1)):
                 choices.append(obj(dict(action=enum(['craft']), item=enum([item]), count=dict(type='integer', minimum=count, maximum=count))))
@@ -216,6 +221,8 @@ class IntentView:
             ident, pos = self.destinations[result['destination']]
             result['target'] = ident
             result['position'] = dict(zip('xyz', pos))
+            if result['destination'] in self.approach:
+                result['within'] = self.approach[result['destination']]
         return result
 
 
@@ -255,7 +262,8 @@ def decide(core, question, state, *, recipe_lookup=None, skills=(), chat=False):
     view = IntentView(state)
     context = json.dumps(dict(
         state=snapshot(view.view), players=list(view.players.items()),
-        destinations=list(view.destinations),
+        destinations=[(label, *target) for label, target in view.destinations.items()],
+        log_search_radius=state.get('log_search_radius'),
     ), ensure_ascii=False)
     prompt = ('Use only the offered actions and current game evidence. '
               'Never claim an action happened without a verified result.\n'
@@ -264,11 +272,18 @@ def decide(core, question, state, *, recipe_lookup=None, skills=(), chat=False):
     if chat:
         prompt += ('\nThis is an owner chat pilot. Ordinary conversation must return null intent and empty say. '
                    'For an explicit supported request, return the matching intent with empty say. '
-                   'Only goto, follow, crafting four oak planks, or crafting one crafting table are available. '
+                   'Use only actions offered by the schema. '
                    'For an explicit request you cannot perform, choose unsupported, with empty say. '
                    'Never substitute crafting for placing, picking up, or using a table. '
                    'For a request to craft a table select crafting_table even if materials are missing; '
                    'the adapter checks prerequisites. Never report task completion yourself.')
+
+    if chat and state.get('log_search_radius'):
+        prompt += ('\nMindcraft copy-world trial: when asked to explore or play, pick an available action '
+                   'without requiring the owner to name a skill. Goto approaches the listed destination; '
+                   'collect_block gathers an offered log. *_log destinations are observed logs, not guaranteed trees. No log destination '
+                   'means no log found in loaded chunks inside log_search_radius, not no trees in the world. '
+                   'Compass destinations are nearby places to explore; they are not confirmed paths.')
 
     if skills and not chat:
         prompt += ('\nChoose at most one skill. craft takes an output item and desired output count. '

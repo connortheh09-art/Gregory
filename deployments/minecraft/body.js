@@ -9,7 +9,7 @@ const mineflayer = require('mineflayer')
 const { pathfinder, Movements } = require('mineflayer-pathfinder')
 // This module exports the class itself, not a named property.
 const MinecraftJavaTokenManager = require('prismarine-auth/src/TokenManagers/MinecraftJavaTokenManager')
-const { buildState } = require('./state')
+const { buildState, logSurvey } = require('./state')
 const { ActionRunner } = require('./runner')
 const { createServer } = require('./server')
 require('./skillpack')
@@ -77,6 +77,8 @@ async function main() {
   log('certs exp=' + profileKeys.expiresOn.toISOString() + ' pk=yes sigV2len=' +
     String(profileKeys.signatureV2 && profileKeys.signatureV2.length))
 
+  const trial = PORT === 25566 && process.env.MC_MINDCRAFT_TRIAL === '1'
+  const world = trial ? await import('./vendor/mindcraft/src/agent/library/world.js') : null
   const bot = mineflayer.createBot({
     host: HOST,
     port: PORT,
@@ -126,9 +128,14 @@ async function main() {
     const mv = bot.pathfinder && bot.pathfinder.movements
     if (mv) console.log('[movements] canDig=' + mv.canDig + ' allowParkour=' + mv.allowParkour + ' scafolding=' + mv.scafoldingBlocks.length + ' digCost=' + mv.digCost + ' liquidCost=' + mv.liquidCost)
     const runner = new ActionRunner(bot)
+    const scan = world && logSurvey(bot, world.getNearestBlocksWhere)
+    if (scan) bot.logCollectionRadius = 96
     const server = createServer({
       runner,
-      stateOf: () => buildState(bot, { radius: RADIUS, action: runner.current() }),
+      stateOf: () => {
+        const state = buildState(bot, { radius: RADIUS, action: runner.current() })
+        return scan ? Object.assign(state, scan()) : state
+      },
       token: SECRET,
       chat: line => bot.chat(line),
       host: '127.0.0.1',

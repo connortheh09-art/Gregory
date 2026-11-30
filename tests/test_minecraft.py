@@ -87,6 +87,16 @@ class IntentViewTests(unittest.TestCase):
         self.assertEqual(goto['target'], 'home')
         self.assertEqual(goto['position'], dict(x=10.0, y=64.0, z=-4.0))
 
+    def test_trial_exposes_only_the_observed_log_and_preserves_approach_distance(self):
+        view = IntentView(dict(destinations=[dict(id='birch_log', x=80, y=64, z=0, within=3)]))
+        skills = ('collect_block',)
+        goto = view.decode(dict(action='goto', destination='D1', budget_seconds=90), chat=True)
+        self.assertEqual(goto['within'], 3)
+        self.assertEqual(goto['position']['x'], 80)
+        view.decode(dict(action='collect_block', block='birch_log'), chat=True, skills=skills)
+        with self.assertRaises(SchemaViolation):
+            view.decode(dict(action='collect_block', block='oak_log'), chat=True, skills=skills)
+
     def test_decode_rejects_unknown_or_malformed(self):
         view = self.view()
         for bad in (dict(action='follow', player='P2'), dict(action='goto', destination='D9'),

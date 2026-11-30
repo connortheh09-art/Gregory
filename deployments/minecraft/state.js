@@ -28,6 +28,45 @@ function distance(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
 }
 
+function nearbyWalkTargets(bot) {
+  const origin = bot.entity.position.floored()
+  return [['east', 10, 0], ['west', -10, 0], ['south', 0, 10], ['north', 0, -10]]
+    .flatMap(([id, dx, dz]) => {
+      for (const dy of [0, 1, -1, 2, -2]) {
+        const point = origin.offset(dx, dy, dz)
+        const ground = bot.blockAt(point.offset(0, -1, 0))
+        const feet = bot.blockAt(point)
+        const head = bot.blockAt(point.offset(0, 1, 0))
+        if (ground?.boundingBox === 'block' &&
+            feet?.name === 'air' && head?.name === 'air') {
+          return [{ id, ...vec(point) }]
+        }
+      }
+      return []
+    })
+}
+
+// Mineflayer searches loaded chunks only. A log is not necessarily a natural tree.
+function logSurvey(bot, nearestBlocks) {
+  const radius = 96
+  let previous
+  return () => {
+    const position = bot.entity.position
+    const dimension = bot.game?.dimension
+    if (previous && previous.dimension === dimension &&
+        performance.now() - previous.at < 2000 && distance(previous.position, position) < 4) {
+      return previous.report
+    }
+    const logIds = Object.values(bot.registry.blocksByName)
+      .filter(block => block.name.endsWith('_log')).map(block => block.id)
+    const nearest = nearestBlocks(bot, logIds, radius, 1)[0]
+    const destinations = nearest ? [{ id: nearest.name, ...vec(nearest.position), within: 3 }] : []
+    const report = { destinations: destinations.concat(nearbyWalkTargets(bot)), log_search_radius: radius }
+    previous = { at: performance.now(), dimension, position: vec(position), report }
+    return report
+  }
+}
+
 /**
  * Turn one live bot into the JSON the Python adapter's snapshot() accepts.
  * Absent facts stay absent: if mineflayer does not expose it, it is not invented.
@@ -72,4 +111,4 @@ function buildState(bot, { radius = 32, action = null } = {}) {
   return state
 }
 
-module.exports = { buildState, distance }
+module.exports = { buildState, distance, logSurvey }

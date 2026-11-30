@@ -38,6 +38,8 @@ def play(core, executor, gate, turn):
             continue
         if intent['action'] == 'craft':
             return 'Crafted a crafting table.' if intent['item'] == 'crafting_table' else 'Crafted four oak planks.'
+        if intent['action'] == 'collect_block':
+            return 'Collected one ' + intent['block'].replace('_', ' ') + '.'
         return 'Arrived.'
     return "I couldn't verify completion before the deadline."
 
