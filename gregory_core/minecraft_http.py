@@ -125,7 +125,7 @@ class HttpExecutor:
     def state(self):
         return self._call('GET', '/state')
 
-    def owner_turn(self, core, gate, question, *, recipe_lookup=None):
+    def owner_turn(self, core, gate, question, *, recipe_lookup=None, chat_turn=None):
         """Run an authenticated owner turn without holding the stop lock during inference."""
         with self._turn_lock:
             generation = self._stop_generation
@@ -138,7 +138,11 @@ class HttpExecutor:
                 raise ExecutorRefused('body changed before decision')
         advertised = observed.get('skills', ())
         skills = tuple(skill for skill in PUBLIC_SKILLS if isinstance(advertised, list) and skill in advertised)
-        answer = decide(core, question, observed['state'], recipe_lookup=recipe_lookup, skills=skills)
+        if chat_turn is not None and (observed.get('chatTurn') or {}).get('id') != chat_turn:
+            raise ExecutorRefused('chat turn expired')
+        answer = decide(core, question, observed['state'], recipe_lookup=recipe_lookup,
+                        skills=skills if chat_turn is None else tuple(s for s in skills if s == 'craft'),
+                        chat=chat_turn is not None)
         with self._turn_lock:
             if generation != self._stop_generation:
                 raise ExecutorRefused('turn invalidated by stop')
@@ -148,9 +152,39 @@ class HttpExecutor:
             if intent is None:
                 say = answer['say']
                 return {'say': say if gate.may_say(say, use_receipt=False) else '', 'token': None}
-            token = self.stop(gate) if intent['action'] == 'stop' else dispatch(gate, self, intent)
+            if chat_turn is not None:
+                intent = self._chat_intent(intent, observed['state'])
+            if intent['action'] == 'stop':
+                token = self.stop(gate)
+            elif chat_turn is not None:
+                token = self.dispatch_chat(gate, intent, chat_turn)
+            else:
+                token = dispatch(gate, self, intent)
             # Never forward model narration as evidence of completion.
-            return {'say': '', 'token': token}
+            return dict(say='', token=token, intent=intent) if chat_turn is not None else dict(say='', token=token)
+
+    def dispatch_chat(self, gate, intent, turn):
+        with self._turn_lock:
+            self._dispatch_chat_turn = turn
+            try:
+                return dispatch(gate, self, intent)
+            finally:
+                self._dispatch_chat_turn = None
+
+    @staticmethod
+    def _chat_intent(intent, state):
+        if intent['action'] in ('goto', 'follow'):
+            return intent
+        if intent['action'] != 'craft' or (intent['item'], intent['count']) not in (
+                ('oak_planks', 4), ('crafting_table', 1)):
+            raise ExecutorRefused('action is outside the chat pilot')
+        if intent['item'] == 'crafting_table':
+            bag = {}
+            for item in state.get('inventory', ()):
+                bag[item['name']] = bag.get(item['name'], 0) + item['count']
+            if bag.get('oak_planks', 0) < 4 and bag.get('oak_log', 0) == 1:
+                return dict(action='craft', item='oak_planks', count=4, then_table=True)
+        return intent
 
     def stop(self, gate):
         """Invalidate pending turns even when no action has reached the body yet."""
@@ -180,6 +214,8 @@ class HttpExecutor:
         payload = to_body(intent, token)
         if self.boot is not None:
             payload['boot'] = self.boot
+        if getattr(self, '_dispatch_chat_turn', None) is not None:
+            payload['chatTurn'] = self._dispatch_chat_turn
         self._call('POST', '/act', payload)
         return token
 

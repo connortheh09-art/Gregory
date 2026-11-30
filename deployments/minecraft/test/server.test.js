@@ -23,9 +23,9 @@ function fakeRunner() {
   }
 }
 
-async function withServer(fn) {
+async function withServer(fn, chat) {
   const runner = fakeRunner()
-  const server = createServer({ runner, stateOf: () => ({ position: { x: 1, y: 64, z: 2 } }), token: TOKEN })
+  const server = createServer({ runner, stateOf: () => ({ position: { x: 1, y: 64, z: 2 } }), token: TOKEN, chat })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}`
   try {
@@ -204,4 +204,27 @@ test('stop ends the running skill and says what it interrupted', async () => {
     assert.strictEqual(stopped.interrupted.interrupted, false)
     assert.strictEqual(typeof server.interrupt, 'function')
   })
+})
+
+
+test('local owner stop invalidates late chat actions and replies', async () => {
+  const lines = []
+  await withServer(async (base, runner, server) => {
+    server.ownerChat('go to the pond')
+    const state = await (await fetch(base + '/state', { headers })).json()
+    const post = (route, payload) => fetch(base + route, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ boot: state.boot, ...payload }),
+    })
+    server.ownerChat('stop')
+    assert.deepStrictEqual(lines, ['Stopped.'])
+    assert.strictEqual((await post('/act', {
+      chatTurn: state.chatTurn.id, intent: { action: 'goto' },
+    })).status, 409)
+    assert.strictEqual((await post('/chat-reply', {
+      turn: state.chatTurn.id, say: 'Arrived.',
+    })).status, 409)
+    assert.deepStrictEqual(runner.calls, [])
+  }, line => lines.push(line))
 })

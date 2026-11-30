@@ -237,7 +237,7 @@ def read_recipe(port, token, item, count):
         conn.close()
 
 
-def decide(core, question, state, *, recipe_lookup=None, skills=()):
+def decide(core, question, state, *, recipe_lookup=None, skills=(), chat=False):
     """Run a Minecraft turn through the existing Core, with at most one read-only lookup.
 
     The trusted game adapter supplies the state and optional recipe lookup. Only the
@@ -254,7 +254,13 @@ def decide(core, question, state, *, recipe_lookup=None, skills=()):
               'Never claim an action happened without a verified result.\n'
               f'MINECRAFT_STATE: {context}\nCURRENT_OWNER_REQUEST: {json.dumps(question, ensure_ascii=False)}')
 
-    if skills:
+    if chat:
+        prompt += ('\nThis is an owner chat pilot. Ordinary conversation must return null intent and empty say. '
+                   'Only goto, follow, four oak planks, or one crafting table are available. '
+                   'For a table request select crafting_table even if planks are missing; the adapter '
+                   'can craft the prerequisite from one oak log. Never report task completion yourself.')
+
+    if skills and not chat:
         prompt += ('\nChoose at most one skill. craft takes an output item and desired output count. '
                    'collect_block picks up one nearby log. Prefer what is already in the bag. '
                    'Only gather logs if they are needed. Do not announce completion before inventory evidence.')

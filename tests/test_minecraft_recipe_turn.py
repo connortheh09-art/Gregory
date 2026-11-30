@@ -8,6 +8,7 @@ import unittest
 
 from gregory_core.decision_contract import SchemaViolation
 from gregory_core.minecraft import ActionGate, decide
+from gregory_core.minecraft_chat import play
 from gregory_core.minecraft_http import ExecutorRefused, HttpExecutor
 from gregory_core.runtime import Core, FixtureProvider
 
@@ -189,3 +190,41 @@ class RecipeTurnTests(unittest.TestCase):
         provider = Provider(LOOKUP, {'action': 'jump'})
         with self.assertRaises(SchemaViolation):
             self.run_turn(provider, recipe_lookup=lambda *_: FACTS)
+
+
+class ChatPilotTests(unittest.TestCase):
+    def test_table_reply_waits_for_both_server_receipts_and_never_retries(self):
+        turn = dict(id=1, text='Make a crafting table')
+        for plank_status, expected in [('arrived', ['oak_planks', 'crafting_table']),
+                                       ('unverified', ['oak_planks'])]:
+            with self.subTest(plank_status=plank_status), TemporaryDirectory() as root:
+                items = []
+                events = []
+
+                def body(method, path, payload):
+                    result = dict(ok=True, boot='body')
+                    if path == '/state':
+                        result.update(state=dict(STATE, inventory=[dict(name='oak_log', count=1)]),
+                                      skills=['craft'], chatTurn=turn)
+                    elif path == '/act':
+                        self.assertEqual(payload['chatTurn'], 1)
+                        item = payload['intent']['args']['item']
+                        items.append(item)
+                        status = plank_status if item == 'oak_planks' else 'arrived'
+                        events.append(dict(id=len(items), token=payload['token'], skill='craft',
+                                           status=status, evidence=dict(verified=status == 'arrived')))
+                    elif path.startswith('/outcomes'):
+                        since = int(path.split('=')[-1])
+                        result['events'] = [event for event in events if event['id'] > since]
+                    return 200, result
+
+                provider = Provider(dict(action='craft', item='crafting_table', count=1))
+                core = Core(Path(root) / 'core', provider=provider).start()
+                try:
+                    executor = HttpExecutor('http://localhost', 'test-credential-123', transport=body)
+                    reply = play(core, executor, ActionGate(), turn)
+                finally:
+                    core.call('stop')
+                    core.thread.join(3)
+                self.assertEqual(items, expected)
+                self.assertEqual(reply.startswith('Crafted'), plank_status == 'arrived')

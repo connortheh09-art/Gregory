@@ -47,7 +47,7 @@ function send(res, status, payload) {
  *   stateOf () => state object for the snapshot
  *   token   shared bearer secret
  */
-function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
+function createServer({ runner, stateOf, token, chat = null, host = '127.0.0.1' }) {
   if (!runner || typeof stateOf !== 'function') throw new Error('runner and stateOf required')
   if (typeof token !== 'string' || token.length < 16) throw new Error('bounded token required')
 
@@ -57,6 +57,8 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
 
   const outcomes = []
   let nextId = 1
+  let chatTurn = null
+  let chatSequence = 0
 
   const record = outcome => {
     const event = Object.assign({ id: nextId++ }, outcome)
@@ -129,7 +131,7 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
         return reply(res, available ? 200 : 503, { ok: available, facts })
       }
       if (req.method === 'GET' && url.pathname === '/state') {
-        return reply(res, 200, { ok: true, state: stateOf(), action: runner.current() })
+        return reply(res, 200, { ok: true, state: stateOf(), action: runner.current(), skills: list(), chatTurn })
       }
       if (req.method === 'GET' && url.pathname === '/skills') {
         return reply(res, 200, { ok: true, skills: list() })
@@ -138,12 +140,27 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
         const since = Number(url.searchParams.get('since') || 0)
         return reply(res, 200, { ok: true, events: outcomes.filter(e => e.id > since) })
       }
+      if (req.method === 'POST' && url.pathname === '/chat-reply') {
+        const body = await readJson(req)
+        if (!chat || !chatTurn || body?.boot !== bootId || body?.turn !== chatTurn.id ||
+            typeof body.say !== 'string' || body.say.length > 160 || /[\r\n]/.test(body.say) ||
+            body.say.trimStart().startsWith('/')) {
+          return reply(res, 409, { ok: false, error: 'invalid or expired chat reply' })
+        }
+        chatTurn = null
+        if (body.say) chat(body.say)
+        return reply(res, 200, { ok: true })
+      }
       if (req.method === 'POST' && url.pathname === '/act') {
         const body = await readJson(req)
         if (!body || !body.intent) return reply(res, 400, { ok: false, error: 'intent required' })
         if (body.boot !== undefined && body.boot !== bootId) {
           return reply(res, 409, { ok: false, error: 'body changed before dispatch' })
         }
+        if (body.chatTurn !== undefined && body.chatTurn !== chatTurn?.id) {
+          return reply(res, 409, { ok: false, error: 'chat turn expired' })
+        }
+        if (activeSkill) return reply(res, 409, { ok: false, error: 'skill still running' })
         const id = (typeof body.token === 'number' || typeof body.token === 'string') ? body.token : nextId
         dispatch(body.intent, id)
         return reply(res, 202, { ok: true, token: id })
@@ -167,6 +184,21 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
     activeSkill.reason = reason || 'interrupted'
     activeSkill.controller.abort()
     return { interrupted: true, token: activeSkill.id, reason: activeSkill.reason }
+  }
+
+  server.ownerChat = text => {
+    if (!chat || typeof text !== 'string' || !text.trim() || text.length > 256) return
+    if (/^stop[.!]?$/i.test(text.trim())) {
+      const pending = chatTurn !== null
+      chatTurn = null
+      const interrupted = server.interrupt('stopped')
+      const outcome = runner.stop()
+      if (outcome.token != null) record(Object.assign({ source: 'stop' }, outcome))
+      chat(interrupted.interrupted ? "Stop requested; I can't confirm the skill has stopped yet." :
+        outcome.status === 'cancelled' ? 'Stopped.' : pending ? 'Request cancelled.' : 'Nothing is running.')
+      return
+    }
+    if (!chatTurn) chatTurn = { id: ++chatSequence, text }
   }
 
   server.on('clientError', (err, socket) => socket.destroy())

@@ -129,8 +129,18 @@ async function main() {
       runner,
       stateOf: () => buildState(bot, { radius: RADIUS, action: runner.current() }),
       token: SECRET,
+      chat: line => bot.chat(line),
       host: '127.0.0.1',
     })
+    const owner = String(process.env.MC_OWNER_UUID || '').toLowerCase().replaceAll('-', '')
+    if (PORT !== 25566 && /^[0-9a-f]{32}$/.test(owner)) {
+      bot._client.on('playerChat', packet => {
+        const sender = String(packet.sender || '').toLowerCase().replaceAll('-', '')
+        if (packet.verified === true && packet.targetName == null && sender === owner) {
+          server.ownerChat(packet.plainMessage)
+        }
+      })
+    }
     interrupt = server.interrupt
     server.on('error', error => log('HTTP_ERR ' + (error && error.message)))
     server.listen(BIND_PORT, '127.0.0.1', () => log('BODY listening 127.0.0.1:' + BIND_PORT))
