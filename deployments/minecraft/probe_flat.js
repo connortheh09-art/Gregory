@@ -54,6 +54,12 @@ async function run() {
     log('[window] moved=' + moved.toFixed(3) + ' forcedMove=' + forced + ' incomingPositions=' + incoming +
       ' end=' + JSON.stringify({ x: +bot.entity.position.x.toFixed(2), y: +bot.entity.position.y.toFixed(2), z: +bot.entity.position.z.toFixed(2) }))
     samples.forEach(s => log('[OUT] ' + s))
+
+    const y0 = bot.entity.position.y
+    bot.setControlState('jump', true)
+    await sleep(700)
+    bot.setControlState('jump', false)
+    log('[jump] dy=' + (bot.entity.position.y - y0).toFixed(2))
     await sleep(300)
     process.exit(0)
   })
