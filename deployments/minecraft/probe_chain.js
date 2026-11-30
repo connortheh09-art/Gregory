@@ -70,13 +70,29 @@ async function run() {
       ['craft', { item: 'crafting_table', count: 1 }],
       ['inventory', {}],
     ]
+    // Server-side truth about the chop target: what the block is called before and after the dig,
+    // and whether an item entity exists near the bot. `execute if` answers arrive as chat lines.
+    const chatLines = []
+    bot.on('message', msg => { const s = msg.toString(); if (s) chatLines.push(s) })
+    const ask = async cmd => {
+      const from = chatLines.length
+      bot.chat(cmd)
+      await sleep(700)
+      return chatLines.slice(from)
+    }
+    const coords = found.x + ' ' + found.y + ' ' + found.z
     for (const [id, args] of steps) {
       const started = Date.now()
+      if (id === 'chop') log('[diag] before ' + JSON.stringify(await ask('/execute if block ' + coords + ' oak_log')))
       const out = await invoke(bot, id, args, {})
       const ok = out && out.evidence && out.evidence.verified === true
       log('[step] ' + id + ' ' + JSON.stringify(args) + ' -> status=' + (out && out.status) +
         ' verified=' + ok + ' ms=' + (Date.now() - started))
       const ev = (out && out.evidence) || {}
+      if (id === 'chop') {
+        log('[diag] after ' + JSON.stringify(await ask('/execute if block ' + coords + ' oak_log')))
+        log('[diag] items ' + JSON.stringify(await ask('/execute if entity @e[type=item,distance=..3]')))
+      }
       if (id === 'craft') {
         // Printed on their own lines so nothing truncates away the trace Gordon asked for.
         log('  delta=' + JSON.stringify(ev.recipeDelta) + ' upd=' + JSON.stringify(ev.inventoryUpdate))
@@ -87,6 +103,12 @@ async function run() {
         log('  bag=' + JSON.stringify([ev.bagBeforeById, ev.bagAfterById]))
       } else {
         log('  evidence=' + JSON.stringify(ev).slice(0, 300))
+      }
+      // A failed step ends the chain: the next steps would be measuring a world that already
+      // disagrees with the plan, and a "craft failed" after a failed chop says nothing new.
+      if (!ok && id !== 'inventory') {
+        log('[chain] STOP first failed step=' + id)
+        break
       }
     }
     process.exit(0)
