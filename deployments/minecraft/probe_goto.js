@@ -14,6 +14,8 @@ async function run() {
   const bot = mineflayer.createBot({ host: '127.0.0.1', port: 25566, username: 'GregoryAI',
     auth: 'offline', version: '1.21.11', checkTimeoutInterval: 60000 })
   bot.loadPlugin(pathfinder)
+  let forced = 0
+  bot.on('forcedMove', () => { forced += 1 })
   bot.on('kicked', r => log('KICKED', JSON.stringify(r).slice(0, 200)))
   bot.on('error', e => log('ERR', e && e.message))
   let paths = 0
