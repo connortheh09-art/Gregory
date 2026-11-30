@@ -62,7 +62,7 @@ function countByType (slots) {
     if (!item || !item.count) continue
     // Slots arrive in two shapes: our own entries ({type}) and raw notch items ({itemId}).
     const id = item.type !== undefined ? item.type : notchId(item)
-    if (id === null || id === undefined || id < 0) continue
+    if (id === null || id === undefined || id <= 0) continue
     counts[id] = (counts[id] || 0) + item.count
   }
   return counts
@@ -97,7 +97,9 @@ function notchEntry (item) {
   // Raw protocol items carry itemId; already-parsed prismarine items carry type. Accept both, or a
   // resync silently looks empty and the receipt never matches anything.
   const id = item && item.type !== undefined && item.type !== null ? item.type : notchId(item)
-  if (id === null || id === undefined || id < 0) return null
+  // id 0 is air and is what several encodings use for an empty slot; counting it as an item would
+  // let a resync blank the whole shadow into a zero delta.
+  if (id === null || id === undefined || id <= 0) return null
   return { type: id, count: item.count || 0 }
 }
 
