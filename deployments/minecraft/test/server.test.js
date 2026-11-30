@@ -217,8 +217,12 @@ test('local owner stop invalidates late chat actions and replies', async () => {
       headers,
       body: JSON.stringify({ boot: state.boot, ...payload }),
     })
-    server.ownerChat('stop')
-    assert.deepStrictEqual(lines, ['Stopped.'])
+    server.ownerChat('Gregory stop the music')
+    assert.deepStrictEqual(lines, ['I’m already handling a request. Say stop to cancel it.'])
+    const busy = await (await fetch(base + '/state', { headers })).json()
+    assert.deepStrictEqual(busy.chatTurn, state.chatTurn)
+    server.ownerChat('Gregory, STOP MOVING!!!')
+    assert.deepStrictEqual(lines, ['I’m already handling a request. Say stop to cancel it.', 'Stopped.'])
     assert.strictEqual((await post('/act', {
       chatTurn: state.chatTurn.id, intent: { action: 'goto' },
     })).status, 409)

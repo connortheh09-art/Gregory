@@ -136,9 +136,12 @@ async function main() {
     if (PORT !== 25566 && /^[0-9a-f]{32}$/.test(owner)) {
       bot._client.on('playerChat', packet => {
         const sender = String(packet.sender || '').toLowerCase().replaceAll('-', '')
-        if (packet.verified === true && packet.targetName == null && sender === owner) {
-          server.ownerChat(packet.plainMessage)
+        if (sender !== owner || packet.targetName != null) return
+        if (packet.verified !== true) {
+          log('OWNER_CHAT_DROP signature not verified')
+          return
         }
+        server.ownerChat(packet.plainMessage)
       })
     }
     interrupt = server.interrupt

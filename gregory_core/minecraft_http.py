@@ -182,7 +182,7 @@ class HttpExecutor:
             bag = {}
             for item in state.get('inventory', ()):
                 bag[item['name']] = bag.get(item['name'], 0) + item['count']
-            if bag.get('oak_planks', 0) < 4 and bag.get('oak_log', 0) == 1:
+            if bag.get('oak_planks', 0) < 4 and bag.get('oak_log', 0) >= 1:
                 return dict(action='craft', item='oak_planks', count=4, then_table=True)
         return intent
 

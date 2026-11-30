@@ -188,7 +188,9 @@ function createServer({ runner, stateOf, token, chat = null, host = '127.0.0.1' 
 
   server.ownerChat = text => {
     if (!chat || typeof text !== 'string' || !text.trim() || text.length > 256) return
-    if (/^stop[.!]?$/i.test(text.trim())) {
+    // Keep these directives aligned with greg_voice_protocol.stop_text.
+    const directive = text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/^gregory /, '')
+    if (/^(?:stop|wait|halt|freeze|stop moving|stop now|stand still|stay still|don t move|do not move)$/.test(directive)) {
       const pending = chatTurn !== null
       chatTurn = null
       const interrupted = server.interrupt('stopped')
@@ -198,7 +200,11 @@ function createServer({ runner, stateOf, token, chat = null, host = '127.0.0.1' 
         outcome.status === 'cancelled' ? 'Stopped.' : pending ? 'Request cancelled.' : 'Nothing is running.')
       return
     }
-    if (!chatTurn) chatTurn = { id: ++chatSequence, text }
+    if (chatTurn) {
+      chat('I’m already handling a request. Say stop to cancel it.')
+      return
+    }
+    chatTurn = { id: ++chatSequence, text }
   }
 
   server.on('clientError', (err, socket) => socket.destroy())

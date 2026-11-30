@@ -195,16 +195,18 @@ class RecipeTurnTests(unittest.TestCase):
 class ChatPilotTests(unittest.TestCase):
     def test_table_reply_waits_for_both_server_receipts_and_never_retries(self):
         turn = dict(id=1, text='Make a crafting table')
-        for plank_status, expected in [('arrived', ['oak_planks', 'crafting_table']),
-                                       ('unverified', ['oak_planks'])]:
-            with self.subTest(plank_status=plank_status), TemporaryDirectory() as root:
+        for log_count, plank_status, expected in [
+                (1, 'arrived', ['oak_planks', 'crafting_table']),
+                (2, 'arrived', ['oak_planks', 'crafting_table']),
+                (1, 'unverified', ['oak_planks'])]:
+            with self.subTest(log_count=log_count, plank_status=plank_status), TemporaryDirectory() as root:
                 items = []
                 events = []
 
                 def body(method, path, payload):
                     result = dict(ok=True, boot='body')
                     if path == '/state':
-                        result.update(state=dict(STATE, inventory=[dict(name='oak_log', count=1)]),
+                        result.update(state=dict(STATE, inventory=[dict(name='oak_log', count=log_count)]),
                                       skills=['craft'], chatTurn=turn)
                     elif path == '/act':
                         self.assertEqual(payload['chatTurn'], 1)
