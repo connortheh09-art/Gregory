@@ -211,9 +211,21 @@ function tracePackets (bot, cap = 64) {
       let summary = '-'
       if (item && typeof item === 'object') {
         const id = item.itemId !== undefined ? item.itemId : item.type
-        summary = id + 'x' + (item.count === undefined ? '?' : item.count)
+        const count = item.count !== undefined ? item.count : item.itemCount
+        summary = id + 'x' + (count === undefined ? '?' : count)
       } else if (Array.isArray(packet && packet.items)) {
-        summary = packet.items.length + ' items'
+        // A resync hides its contents in a 46-slot array. Print where the real items sit so a
+        // failed delta points at a slot instead of being guessed at.
+        const held = packet.items.map((it, i) => [i, it]).filter(([, it]) => {
+          if (!it) return false
+          const id = it.itemId !== undefined ? it.itemId : it.type
+          return typeof id === 'number' && id > 0
+        }).map(([i, it]) => {
+          const id = it.itemId !== undefined ? it.itemId : it.type
+          const count = it.count !== undefined ? it.count : it.itemCount
+          return i + ':' + id + 'x' + (count === undefined ? '?' : count)
+        })
+        summary = packet.items.length + ' items [' + held.join(',') + ']'
       }
       entries.push({
         ms: Date.now() - started,
@@ -239,7 +251,15 @@ function notchEntry (item) {
   // id 0 is air and is what several encodings use for an empty slot; counting it as an item would
   // let a resync blank the whole shadow into a zero delta.
   if (id === null || id === undefined || id <= 0) return null
-  return { type: id, count: item.count || 0 }
+  // Since 1.20.5 a raw Slot carries itemCount, not count; only prismarine's Item.fromNotch turns it
+  // into count. A count that cannot be read is a decoding failure and must never be read as zero:
+  // that is exactly how a real craft turns into "the server sent nothing".
+  const count = item.count !== undefined && item.count !== null ? item.count : item.itemCount
+  if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) {
+    throw new Error('unparseable_item_count')
+  }
+  if (count === 0) return null
+  return { type: id, count }
 }
 
 // Compare the server-backed bag against the recipe's own delta: output must rise by its count and
@@ -279,11 +299,24 @@ function trackServerInventory (bot, shadow, matches, count = countByType) {
     return matched
   }
   const handlers = []
+  let parseErrors = 0
+  let lastParseError = null
   for (const name of names) {
     const handler = packet => {
       if (packet && packet.windowId !== undefined && name !== 'set_player_inventory' && packet.windowId !== 0) return
       packets++
-      applyServerPacket(shadow, name, packet)
+      // Apply to a copy: a packet we cannot decode must not half-move the shadow. Applying part of
+      // it is how a real craft turns into a zero delta; record the failure and leave the shadow be.
+      const copy = shadow.slice()
+      try {
+        applyServerPacket(copy, name, packet)
+      } catch (err) {
+        parseErrors++
+        lastParseError = { packet: name, message: String(err && err.message) }
+        return
+      }
+      shadow.length = 0
+      for (const item of copy) shadow.push(item)
       check()
     }
     client.on(name, handler)
@@ -292,6 +325,8 @@ function trackServerInventory (bot, shadow, matches, count = countByType) {
   return {
     packets: () => packets,
     matched: () => matched,
+    parseErrors: () => parseErrors,
+    lastParseError: () => lastParseError,
     check,
     wait: ms => new Promise(resolve => {
       if (matched) return resolve(true)
@@ -834,4 +869,4 @@ define('toss', {
   },
 })
 
-module.exports = { waitForInventoryUpdate, packetMentionsItem, copyServerSlots, countByType, applyServerPacket, deltaMatches }
+module.exports = { waitForInventoryUpdate, packetMentionsItem, copyServerSlots, countByType, applyServerPacket, deltaMatches, trackServerInventory }

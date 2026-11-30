@@ -139,6 +139,49 @@ test('a server-backed delta matching the recipe verifies the craft', async () =>
   assert.strictEqual(seen.source, 'server_packet')
 })
 
+// Real 1.21.11 packets carry itemCount, not count: prismarine only turns it into count through
+// Item.fromNotch. Reading count alone made every slot look like an item with no amount, which is
+// what turned a real craft into "the server sent nothing". These fixtures use the raw shape.
+test('raw set_slot with itemCount is counted', () => {
+  const { countByType, applyServerPacket } = require('../skillpack')
+  const slots = new Array(46).fill(null)
+  applyServerPacket(slots, 'set_slot', { windowId: 0, slot: 36, item: { itemId: 36, itemCount: 4 } })
+  assert.deepStrictEqual(countByType(slots), { 36: 4 })
+})
+
+test('raw window_items with itemCount resyncs the shadow', () => {
+  const { countByType, applyServerPacket } = require('../skillpack')
+  const slots = new Array(46).fill(null)
+  const items = new Array(46).fill(null)
+  items[36] = { itemId: 36, itemCount: 4 }
+  items[37] = { itemId: 134, itemCount: 1 }
+  applyServerPacket(slots, 'window_items', { windowId: 0, items })
+  assert.deepStrictEqual(countByType(slots), { 36: 4, 134: 1 })
+})
+
+// A count that cannot be read is a decoding failure. Treating it as zero is what let a resync blank
+// the shadow; it must raise instead, and the tracker must refuse to apply the packet at all.
+test('an item with no readable count raises instead of counting zero', () => {
+  const { applyServerPacket } = require('../skillpack')
+  const slots = new Array(46).fill(null)
+  assert.throws(() => applyServerPacket(slots, 'set_slot', { windowId: 0, slot: 36, item: { itemId: 36 } }),
+    /unparseable_item_count/)
+})
+
+test('a packet that fails to parse does not move the shadow', async () => {
+  const { EventEmitter } = require('node:events')
+  const { trackServerInventory } = require('../skillpack')
+  const client = new EventEmitter()
+  const slots = new Array(46).fill(null)
+  slots[36] = { type: 134, count: 1 }
+  const shadow = slots.slice()
+  const tracker = trackServerInventory({ _client: client }, shadow, () => false, s => s)
+  client.emit('set_slot', { windowId: 0, slot: 36, item: { itemId: 36 } })
+  assert.strictEqual(tracker.parseErrors(), 1)
+  assert.strictEqual(shadow[36].type, 134)
+  tracker.off()
+})
+
 // The crafted result lands on the cursor, not in the bag. These three tests pin the delivery gate:
 // deliver first, then let the server's packet confirm it — and nothing else counts.
 function craftFixture({ mode = 'ok' } = {}) {
