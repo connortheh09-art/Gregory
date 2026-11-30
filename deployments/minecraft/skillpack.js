@@ -434,8 +434,15 @@ define('craft', {
         accept: (packetName, packet) => {
           const windowOk = packetName === 'set_player_inventory' || packet.windowId === 0
           if (!windowOk) return false
-          if (process.env.PACKET_DEBUG) console.log('[accept] ' + packetName + ' window=' + packet.windowId)
-          return true
+          // Mineflayer's socket handler writes the packet into bot.inventory before we see it, so
+          // reading here is reading the server's state. Any window-0 packet is not enough on its
+          // own: a held-item sync proves nothing, so keep waiting until the counts actually match.
+          const counts = countByType(copyServerSlots(bot))
+          const ok = deltaMatches(beforeCounts, counts, recipeDelta)
+          if (process.env.PACKET_DEBUG) {
+            console.log('[accept] ' + packetName + ' slot=' + (packet.slot !== undefined ? packet.slot : '-') + ' ok=' + ok)
+          }
+          return ok
         },
       })
       : null
