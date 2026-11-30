@@ -171,7 +171,18 @@ function craftFixture({ mode = 'ok' } = {}) {
     recipesFor: () => [recipe],
     // mineflayer's craft leaves the predicted result on the cursor when the server ignores the
     // put-away click; the bag is untouched.
-    craft: async () => { inventory.selectedItem = { type: 332, count: 1, name: 'crafting_table' } },
+    craft: async () => {
+      // mode 'nocursor': the server put the result away on its own, so nothing is left to deliver —
+      // the bag changes are still reported, just no cursor packet.
+      if (mode === 'nocursor') {
+        slots[36] = null
+        slots[9] = { type: 332, count: 1, name: 'crafting_table' }
+        client.emit('set_slot', { windowId: 0, slot: 36, item: { itemId: 36, count: 0 } })
+        client.emit('set_slot', { windowId: 0, slot: 9, item: { itemId: 332, count: 1 } })
+        return
+      }
+      inventory.selectedItem = { type: 332, count: 1, name: 'crafting_table' }
+    },
     clickWindow: async (slot) => {
       if (mode === 'throw') throw new Error('window out of sync')
       if (mode === 'ghost') {
@@ -195,7 +206,8 @@ function craftFixture({ mode = 'ok' } = {}) {
       slots[slot] = item
       client.emit('set_slot', { windowId: 0, slot: 36, item: { itemId: 36, count: 0 } })
       client.emit('set_slot', { windowId: 0, slot, item: { itemId: 332, count: 1 } })
-      client.emit('set_cursor_item', { contents: null })
+      // mode 'silent': the server never reports the cursor, so delivery is unproven
+      if (mode !== 'silent') client.emit('set_cursor_item', { contents: null })
     },
   }
   return { bot, slots, inventory }
@@ -272,4 +284,27 @@ test('craft: the receipt carries the raw server packet sequence', async () => {
   assert.ok(names.includes('set_slot'), 'trace must record set_slot, saw ' + JSON.stringify(names))
   assert.ok(names.includes('set_cursor_item'), 'trace must record the cursor packet, saw ' + JSON.stringify(names))
   assert.ok(names.indexOf('set_cursor_item') > names.indexOf('set_slot'), 'ordered by arrival')
+})
+
+// Grady's rule: if the server never reports the cursor, the receipt cannot prove the item left it.
+// That is a fail-closed case, not a fall back to mineflayer's local guess.
+test('craft: a needed put-away with no server cursor packet stays unverified', async () => {
+  const { bot } = craftFixture({ mode: 'silent' })
+  const out = await invoke(bot, 'craft', { item: 'crafting_table', count: 1 })
+  assert.strictEqual(out.evidence.cursorPutAway.ok, true, 'the click itself landed locally')
+  assert.strictEqual(out.evidence.cursorUnproven, true)
+  assert.strictEqual(out.evidence.cursorSource, 'unknown')
+  assert.strictEqual(out.evidence.inventoryUpdate.updates, 1)
+  assert.strictEqual(out.evidence.verified, false, 'unproven delivery cannot verify')
+})
+
+// The counterpart: nothing was ever on the cursor, so there is no delivery to prove. The local
+// model must not gate a craft it has no question about.
+test('craft: no put-away needed does not require a cursor packet', async () => {
+  const { bot } = craftFixture({ mode: 'nocursor' })
+  const out = await invoke(bot, 'craft', { item: 'crafting_table', count: 1 })
+  assert.strictEqual(out.evidence.cursorPutAway.needed, false)
+  assert.strictEqual(out.evidence.cursorUnproven, false)
+  assert.strictEqual(out.evidence.cursorSource, 'not_needed')
+  assert.strictEqual(out.evidence.verified, true)
 })

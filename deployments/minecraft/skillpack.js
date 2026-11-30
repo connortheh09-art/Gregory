@@ -242,6 +242,54 @@ function deltaMatches (before, after, recipeDelta) {
   return true
 }
 
+// Shadow of the player inventory that moves only on server packets, with a match predicate that is
+// RE-EVALUATED on demand. The craft path needs that: packets can land while `bot.craft()` is still
+// running, and a waiter created only afterwards would miss them and time out on a good craft.
+function trackServerInventory (bot, shadow, matches) {
+  const client = bot && bot._client
+  if (!client || typeof client.on !== 'function') {
+    return { packets: () => 0, matched: () => false, check: () => false, wait: async () => false, off: () => {} }
+  }
+  const names = ['set_slot', 'window_items', 'set_player_inventory']
+  let packets = 0
+  let matched = false
+  const waiters = []
+  const check = () => {
+    if (matched) return true
+    const ok = matches(countByType(shadow), packets)
+    if (ok) {
+      matched = true
+      waiters.splice(0).forEach(fn => fn())
+    }
+    return matched
+  }
+  const handlers = []
+  for (const name of names) {
+    const handler = packet => {
+      if (packet && packet.windowId !== undefined && name !== 'set_player_inventory' && packet.windowId !== 0) return
+      packets++
+      applyServerPacket(shadow, name, packet)
+      check()
+    }
+    client.on(name, handler)
+    handlers.push([name, handler])
+  }
+  return {
+    packets: () => packets,
+    matched: () => matched,
+    check,
+    wait: ms => new Promise(resolve => {
+      if (matched) return resolve(true)
+      const timer = setTimeout(() => resolve(false), ms)
+      waiters.push(() => {
+        clearTimeout(timer)
+        resolve(true)
+      })
+    }),
+    off: () => handlers.forEach(([name, handler]) => client.removeListener(name, handler)),
+  }
+}
+
 function waitForInventoryUpdate(bot, deadlineMs, { itemId: wantId, accept } = {}) {
   return new Promise(resolve => {
     const client = bot && bot._client
@@ -556,28 +604,14 @@ define('craft', {
     // Until the output actually lands in a slot, no packet may confirm anything: an item on the
     // cursor is not delivered. This flag holds the gate closed until the put-away attempt is done.
     let deliveryAttempted = false
-    const cursorTrack = live ? trackServerCursor(bot) : null
-    const trace = live ? tracePackets(bot) : null
     // Bounded wait; the env override exists so tests do not spend five seconds proving a timeout.
     const receiptMs = Number(process.env.CRAFT_RECEIPT_MS) > 0 ? Number(process.env.CRAFT_RECEIPT_MS) : 5000
-    const updatePromise = live
-      ? waitForInventoryUpdate(bot, receiptMs, {
-        accept: (packetName, packet) => {
-          const windowOk = packetName === 'set_player_inventory' || packet.windowId === 0
-          if (!windowOk) return false
-          // Move the shadow from the packet itself, never from bot.inventory: a row of predicted
-          // slots must not be able to satisfy the delta just because some packet arrived.
-          applyServerPacket(serverShadow, packetName, packet)
-          if (!deliveryAttempted) return false
-          const counts = countByType(serverShadow)
-          const ok = deltaMatches(beforeCounts, counts, recipeDelta)
-          if (process.env.PACKET_DEBUG) {
-            console.log('[accept] ' + packetName + ' slot=' + (packet.slot !== undefined ? packet.slot : '-') +
-              ' ok=' + ok + ' counts=' + JSON.stringify(counts))
-          }
-          return ok
-        },
-      })
+    const cursorTrack = live ? trackServerCursor(bot) : null
+    const trace = live ? tracePackets(bot) : null
+    // Matches are evaluated against the server shadow only, and only once a delivery attempt has
+    // been issued: an item on the cursor is not delivered, so no packet may confirm it.
+    const tracker = live
+      ? trackServerInventory(bot, serverShadow, (counts) => deliveryAttempted && deltaMatches(beforeCounts, counts, recipeDelta))
       : null
     await bot.craft(recipe, batches, table)
     const cursorAfterCraft = bot.inventory && bot.inventory.selectedItem
@@ -591,25 +625,40 @@ define('craft', {
     // The local prediction and the server's own update are different facts; wait for the latter.
     // Only worth waiting when there is a real inventory behind it.
     let snapshotSettled = snapshotAfter
-    let update = { updates: 0, ms: 0 }
+    let update = { updates: 0, ms: 0, source: 'timeout' }
     if (live) {
-      update = await updatePromise
+      // Check first: packets may have matched while craft() was still running. Only wait when the
+      // server state does not already satisfy the recipe.
+      tracker.check()
+      if (!tracker.matched()) await tracker.wait(receiptMs)
+      update = {
+        updates: tracker.matched() ? 1 : 0,
+        packets: tracker.packets(),
+        source: tracker.matched() ? 'server_packet' : 'timeout',
+      }
+      if (process.env.PACKET_DEBUG) {
+        console.log('[receipt] packets=' + update.packets + ' matched=' + tracker.matched() +
+          ' counts=' + JSON.stringify(countByType(serverShadow)))
+      }
       snapshotSettled = craftSnapshot(bot)
     }
     const afterIds = snapshotSettled.bag
     const gained = (bag(bot)[args.item] || 0) - (before[args.item] || 0)
     const afterCounts = serverShadow ? countByType(serverShadow) : null
     const deltaOk = serverShadow ? deltaMatches(beforeCounts, afterCounts, recipeDelta) : true
-    // Cursor state from the SERVER when it told us; local guess only when it never spoke. A local
-    // guess can only make the gate stricter here (it is never used to claim delivery).
+    // Cursor state from the SERVER when it told us. If a put-away was needed and the server never
+    // reported the cursor, delivery is UNPROVEN: the receipt cannot say the item left it, so it
+    // fails closed rather than trusting mineflayer's local guess. When nothing was on the cursor
+    // there is no delivery question to prove, so the local model does not gate the craft at all.
     const serverCursorSeen = !!(cursorTrack && cursorTrack.seen())
     const serverCursor = cursorTrack ? cursorTrack.current() : null
-    const cursorHeld = serverCursorSeen
-      ? !!serverCursor
-      : !!(bot.inventory && bot.inventory.selectedItem)
+    const putAwayNeeded = !!(putAway && putAway.needed)
+    const cursorUnproven = putAwayNeeded && !serverCursorSeen
+    const cursorHeld = serverCursorSeen ? !!serverCursor : putAwayNeeded
     const confirmed = !live || (update.updates > 0 && deltaOk && !cursorHeld)
     if (trace) trace.off()
     if (cursorTrack) cursorTrack.off()
+    if (tracker) tracker.off()
     const delta = idDelta(snapshotBefore.bag, afterIds)
     for (const key of Object.keys(delta)) delta[key].name = itemName(bot, Number(key))
     const ingredients = (recipe.ingredients || []).map(i => ({
@@ -638,7 +687,8 @@ define('craft', {
         cursorAfter: snapshotAfter.cursor,
         cursorSettled: snapshotSettled.cursor,
         cursorHeld,
-        cursorSource: serverCursorSeen ? cursorTrack.source() : 'local_guess',
+        cursorUnproven,
+        cursorSource: serverCursorSeen ? cursorTrack.source() : (putAwayNeeded ? 'unknown' : 'not_needed'),
         cursorServer: serverCursor,
         cursorPutAway: putAway,
         serverCountsBefore: beforeCounts,
