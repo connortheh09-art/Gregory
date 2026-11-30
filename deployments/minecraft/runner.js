@@ -55,8 +55,8 @@ class ActionRunner {
     if (active.settled) return false
     active.settled = true
     clearTimeout(active.timer)
-    this.bot.removeListener('goal_reached', active.onReached)
-    this.bot.removeListener('path_update', active.onPath)
+    if (active.onReached) this.bot.removeListener('goal_reached', active.onReached)
+    if (active.onPath) this.bot.removeListener('path_update', active.onPath)
     if (active.onForced) this.bot.removeListener('forcedMove', active.onForced)
     if (active.onDug) this.bot.removeListener('diggingCompleted', active.onDug)
     if (active.stallTimer && this.clearInterval) this.clearInterval(active.stallTimer)
