@@ -19,20 +19,34 @@ const FURNACE_BLOCKS = ['furnace', 'blast_furnace']
 // A craft is confirmed by the server's own inventory update, not by a sleep. Wait up to a deadline
 // for that update; if it never comes, the craft stays unverified and is never retried automatically,
 // because the materials may already be gone.
+// Listen on the raw client packets, not on an inventory event: `windowUpdate` no longer exists in
+// mineflayer 4.x (prismarine-windows HISTORY: "update event changed from windowUpdate to updateSlot"),
+// and the window's updateSlot also fires for the client's own craft prediction. set_slot,
+// window_items and set_player_inventory are server truth only, which is exactly what a receipt needs.
 function waitForInventoryUpdate(bot, deadlineMs) {
   return new Promise(resolve => {
+    const client = bot && bot._client
+    if (!client || typeof client.on !== 'function') {
+      return resolve({ updates: 0, ms: 0, source: 'no_client' })
+    }
+    const names = ['set_slot', 'window_items', 'set_player_inventory']
     const started = Date.now()
     let done = false
-    const finish = updates => {
+    const off = () => names.forEach(name => client.removeListener(name, onPacket))
+    const onPacket = () => {
       if (done) return
       done = true
-      bot.removeListener('windowUpdate', onUpdate)
+      off()
       clearTimeout(timer)
-      resolve({ updates, ms: Date.now() - started })
+      resolve({ updates: 1, ms: Date.now() - started, source: 'server_packet' })
     }
-    const onUpdate = () => finish(1)
-    const timer = setTimeout(() => finish(0), deadlineMs)
-    bot.once('windowUpdate', onUpdate)
+    const timer = setTimeout(() => {
+      if (done) return
+      done = true
+      off()
+      resolve({ updates: 0, ms: Date.now() - started, source: 'timeout' })
+    }, deadlineMs)
+    names.forEach(name => client.on(name, onPacket))
   })
 }
 
@@ -458,4 +472,4 @@ define('toss', {
   },
 })
 
-module.exports = {}
+module.exports = { waitForInventoryUpdate }

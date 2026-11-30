@@ -34,3 +34,35 @@ test('craft looks for a nearby table by block id', async () => {
   assert.ok(flat.includes(205), 'must look for block id 205, saw ' + JSON.stringify(seen))
   assert.ok(!flat.includes(332), 'must not search for the item id')
 })
+
+// Gordon's regression: local craft prediction must never confirm a receipt.
+// set_slot / window_items / set_player_inventory are server packets; the window's updateSlot is not.
+test('a server inventory packet confirms the receipt', async () => {
+  const { EventEmitter } = require('node:events')
+  const { waitForInventoryUpdate } = require('../skillpack')
+  const client = new EventEmitter()
+  const bot = { _client: client, inventory: { slots: [] } }
+  setTimeout(() => client.emit('set_slot', {}), 10)
+  const seen = await waitForInventoryUpdate(bot, 500)
+  assert.strictEqual(seen.updates, 1)
+  assert.strictEqual(seen.source, 'server_packet')
+})
+
+test('local prediction alone stays unconfirmed and times out', async () => {
+  const { EventEmitter } = require('node:events')
+  const { waitForInventoryUpdate } = require('../skillpack')
+  const client = new EventEmitter()
+  const window = new EventEmitter()
+  const bot = { _client: client, inventory: { slots: [], on: (...a) => window.on(...a) } }
+  setTimeout(() => window.emit('updateSlot', 36), 10)
+  const seen = await waitForInventoryUpdate(bot, 120)
+  assert.strictEqual(seen.updates, 0)
+  assert.strictEqual(seen.source, 'timeout')
+})
+
+test('a bot with no packet client cannot confirm anything', async () => {
+  const { waitForInventoryUpdate } = require('../skillpack')
+  const seen = await waitForInventoryUpdate({ inventory: { slots: [] } }, 120)
+  assert.strictEqual(seen.updates, 0)
+  assert.strictEqual(seen.source, 'no_client')
+})
