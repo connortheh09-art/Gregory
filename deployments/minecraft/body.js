@@ -6,7 +6,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const mineflayer = require('mineflayer')
-const { pathfinder } = require('mineflayer-pathfinder')
+const { pathfinder, Movements } = require('mineflayer-pathfinder')
 // This module exports the class itself, not a named property.
 const MinecraftJavaTokenManager = require('prismarine-auth/src/TokenManagers/MinecraftJavaTokenManager')
 const { buildState } = require('./state')
@@ -108,6 +108,16 @@ async function main() {
 
   bot.once('spawn', () => {
     log('SPAWN ' + JSON.stringify(bot.entity.position))
+    // Stock pathfinder 2.4.5 can wedge its placing flag when a step wants a scaffold block and the
+    // bag is empty: searches keep reporting success and the movement loop never moves. Travel
+    // without placing; anything that must be placed is placed explicitly by a skill.
+    if (bot.pathfinder && Movements) {
+      const travel = new Movements(bot)
+      travel.scafoldingBlocks = []
+      travel.allow1by1towers = false
+      bot.pathfinder.setMovements(travel)
+      console.log('[movements] applied scaffold=0 tower=false')
+    }
     const mv = bot.pathfinder && bot.pathfinder.movements
     if (mv) console.log('[movements] canDig=' + mv.canDig + ' allowParkour=' + mv.allowParkour + ' scafolding=' + mv.scafoldingBlocks.length + ' digCost=' + mv.digCost)
     const runner = new ActionRunner(bot)
