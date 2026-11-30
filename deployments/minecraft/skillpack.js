@@ -127,7 +127,7 @@ function emptyInventorySlot (bot) {
 // not land (see craft.js `grabResult` -> `putAway(0)`). Click an empty slot to place it, then let
 // the receipt wait for the server's own set_slot. A failed or impossible click is reported, never
 // papered over: an item on the cursor is NOT delivered, so the craft must stay unverified.
-async function putAwayCursor (bot, beforeClick, serverCursor) {
+async function putAwayCursor (bot, beforeClick, serverCursor, force) {
   // The server's cursor is the authority. mineflayer's selectedItem is a local guess and has
   // reported "put away" while the server still held the result, so it is only a fallback for when
   // the server has not spoken yet.
@@ -136,8 +136,10 @@ async function putAwayCursor (bot, beforeClick, serverCursor) {
   const cursor = fromServer
     ? { type: serverCursor.type, count: serverCursor.count }
     : (local ? { type: local.type, count: local.count } : null)
-  if (!cursor) return { needed: false, ok: null, cursorSource: 'none' }
-  const item = { id: cursor.type, count: cursor.count }
+  // `force` exists only for the deliberate stress run: prove our own put-away click can deliver,
+  // instead of waiting for the timing bug to hand us a failure by chance.
+  if (!cursor && !force) return { needed: false, ok: null, cursorSource: 'none' }
+  const item = cursor ? { id: cursor.type, count: cursor.count } : null
   if (bot.currentWindow) return { needed: true, ok: false, reason: 'window_open', item, cursorSource: fromServer ? 'server' : 'local' }
   const slot = emptyInventorySlot(bot)
   if (slot === null) return { needed: true, ok: false, reason: 'no_empty_slot', item, cursorSource: fromServer ? 'server' : 'local' }
@@ -168,6 +170,7 @@ async function putAwayCursor (bot, beforeClick, serverCursor) {
   const left = bot.inventory && bot.inventory.selectedItem
   return {
     needed: true,
+    forced: !!force,
     ok: !left,
     slot,
     item,
@@ -748,13 +751,20 @@ define('craft', {
     // The server answers a craft with a full resync, and that resync carries the server's cursor.
     // Give it a moment before deciding what to put away: clicking on the strength of the local
     // selectedItem is how the result stayed on the cursor while mineflayer believed it was gone.
-    if (live) await sleep(250)
+    const forcePutAway = process.env.FORCE_PUTAWAY === '1'
+    if (live && !forcePutAway) await sleep(250)
+    if (live && forcePutAway) {
+      // Wait only for the server's first cursor report, not for mineflayer's put-away to land: the
+      // whole point is to send our own click while the result is still on the server's cursor.
+      const waitFrom = Date.now()
+      while (Date.now() - waitFrom < 500 && !(cursorTrack && cursorTrack.seen())) await sleep(10)
+    }
     const cursorAfterCraft = bot.inventory && bot.inventory.selectedItem
       ? { id: bot.inventory.selectedItem.type, count: bot.inventory.selectedItem.count }
       : null
     const serverCursorAfterCraft = cursorTrack ? cursorTrack.current() : null
     const putAway = live
-      ? await putAwayCursor(bot, () => { deliveryAttempted = true }, serverCursorAfterCraft)
+      ? await putAwayCursor(bot, () => { deliveryAttempted = true }, serverCursorAfterCraft, forcePutAway)
       : { needed: false, ok: null }
     deliveryAttempted = true
     const snapshotAfter = craftSnapshot(bot)
