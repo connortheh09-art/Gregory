@@ -133,7 +133,14 @@ function waitForInventoryUpdate(bot, deadlineMs, { itemId: wantId, accept } = {}
       off()
       resolve({ updates: 0, ms: Date.now() - started, source: 'timeout' })
     }, deadlineMs)
-    names.forEach(name => client.on(name, packet => onPacket(packet, name)))
+    names.forEach(name => client.on(name, packet => {
+      if (process.env.PACKET_DEBUG) {
+        console.log('[pkt] ' + name + ' window=' + (packet && packet.windowId) +
+          ' slot=' + (packet && (packet.slot !== undefined ? packet.slot : packet.slotId)) +
+          ' items=' + (packet && packet.items ? packet.items.length : '-'))
+      }
+      onPacket(packet, name)
+    }))
   })
 }
 
