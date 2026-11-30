@@ -23,7 +23,25 @@ const FURNACE_BLOCKS = ['furnace', 'blast_furnace']
 // mineflayer 4.x (prismarine-windows HISTORY: "update event changed from windowUpdate to updateSlot"),
 // and the window's updateSlot also fires for the client's own craft prediction. set_slot,
 // window_items and set_player_inventory are server truth only, which is exactly what a receipt needs.
-function waitForInventoryUpdate(bot, deadlineMs) {
+function notchId(item) {
+  if (!item) return null
+  if (item.itemId !== undefined && item.itemId !== null) return item.itemId
+  if (item.id !== undefined && item.id !== null) return item.id
+  return null
+}
+
+// A packet only counts if it mentions the item we asked for. An unrelated slot update (food, armor,
+// another stack) arriving while the craft is in flight must not turn a local prediction into a
+// receipt, and a full window resync counts because it carries the output slot too.
+function packetMentionsItem(packet, wantId) {
+  if (!packet || wantId === undefined || wantId === null) return false
+  if (Array.isArray(packet.items)) return packet.items.some(item => notchId(item) === wantId)
+  if (packet.contents) return notchId(packet.contents) === wantId
+  if (packet.item) return notchId(packet.item) === wantId
+  return false
+}
+
+function waitForInventoryUpdate(bot, deadlineMs, { itemId: wantId } = {}) {
   return new Promise(resolve => {
     const client = bot && bot._client
     if (!client || typeof client.on !== 'function') {
@@ -33,8 +51,9 @@ function waitForInventoryUpdate(bot, deadlineMs) {
     const started = Date.now()
     let done = false
     const off = () => names.forEach(name => client.removeListener(name, onPacket))
-    const onPacket = () => {
+    const onPacket = packet => {
       if (done) return
+      if (!packetMentionsItem(packet, wantId)) return
       done = true
       off()
       clearTimeout(timer)
@@ -317,7 +336,8 @@ define('craft', {
     const live = bot.inventory && bot.inventory.slots
     // Subscribe BEFORE the craft: the server's inventory update can land while craft() is still
     // running, and a listener attached afterwards only ever sees the timeout.
-    const updatePromise = live ? waitForInventoryUpdate(bot, 2500) : null
+    const wantId = recipe.result && recipe.result.id
+    const updatePromise = live ? waitForInventoryUpdate(bot, 2500, { itemId: wantId }) : null
     await bot.craft(recipe, batches, table)
     const snapshotAfter = craftSnapshot(bot)
     // The local prediction and the server's own update are different facts; wait for the latter.
@@ -477,4 +497,4 @@ define('toss', {
   },
 })
 
-module.exports = { waitForInventoryUpdate }
+module.exports = { waitForInventoryUpdate, packetMentionsItem }

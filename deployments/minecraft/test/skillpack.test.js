@@ -37,13 +37,38 @@ test('craft looks for a nearby table by block id', async () => {
 
 // Gordon's regression: local craft prediction must never confirm a receipt.
 // set_slot / window_items / set_player_inventory are server packets; the window's updateSlot is not.
-test('a server inventory packet confirms the receipt', async () => {
+test('a server inventory packet carrying the crafted item confirms the receipt', async () => {
   const { EventEmitter } = require('node:events')
   const { waitForInventoryUpdate } = require('../skillpack')
   const client = new EventEmitter()
   const bot = { _client: client, inventory: { slots: [] } }
-  setTimeout(() => client.emit('set_slot', {}), 10)
-  const seen = await waitForInventoryUpdate(bot, 500)
+  setTimeout(() => client.emit('set_slot', { item: { itemId: 332, count: 1 } }), 10)
+  const seen = await waitForInventoryUpdate(bot, 500, { itemId: 332 })
+  assert.strictEqual(seen.updates, 1)
+  assert.strictEqual(seen.source, 'server_packet')
+})
+
+// Gordon's case: Mineflayer predicts the table locally, the server meanwhile updates an
+// unrelated slot. The prediction must not become a receipt just because a packet arrived.
+test('an unrelated server slot update cannot verify a predicted craft', async () => {
+  const { EventEmitter } = require('node:events')
+  const { waitForInventoryUpdate } = require('../skillpack')
+  const client = new EventEmitter()
+  const bot = { _client: client, inventory: { slots: [] } }
+  setTimeout(() => client.emit('set_slot', { item: { itemId: 260, count: 2 } }), 10)
+  setTimeout(() => client.emit('set_player_inventory', { contents: { itemId: 36, count: 8 } }), 20)
+  const seen = await waitForInventoryUpdate(bot, 200, { itemId: 332 })
+  assert.strictEqual(seen.updates, 0)
+  assert.strictEqual(seen.source, 'timeout')
+})
+
+test('a full window resync carrying the output counts as server truth', async () => {
+  const { EventEmitter } = require('node:events')
+  const { waitForInventoryUpdate } = require('../skillpack')
+  const client = new EventEmitter()
+  const bot = { _client: client, inventory: { slots: [] } }
+  setTimeout(() => client.emit('window_items', { items: [{ itemId: 260 }, { itemId: 332, count: 1 }] }), 10)
+  const seen = await waitForInventoryUpdate(bot, 500, { itemId: 332 })
   assert.strictEqual(seen.updates, 1)
   assert.strictEqual(seen.source, 'server_packet')
 })
