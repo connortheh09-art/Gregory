@@ -26,6 +26,10 @@ def play(core, executor, gate, turn):
             continue
         if receipt['status'] != 'arrived':
             return "I couldn't verify that the task worked."
+        if intent.get('then_planks'):
+            intent = dict(action='craft', item='oak_planks', count=4, then_table=True)
+            token = executor.dispatch_chat(gate, intent, turn_id)
+            continue
         if intent.get('then_table'):
             intent = dict(action='craft', item='crafting_table', count=1)
             token = executor.dispatch_chat(gate, intent, turn_id)

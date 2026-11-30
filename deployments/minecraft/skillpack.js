@@ -582,6 +582,46 @@ async function pickupDrops(bot, itemName) {
   return drops.length
 }
 
+define('collect_block', {
+  args: { block: { type: 'string', required: true, maxLength: 64 } },
+  timeoutMs: 30000,
+  async check(bot, { block }) {
+    return { ok: /^[a-z0-9_]+_log$/.test(block) && itemId(bot, block) != null &&
+      !!bot.inventory?.slots && !!bot.tool && !!bot.pathfinder, reason: 'collection_unavailable' }
+  },
+  async run(bot, { block }, context) {
+    const { collectOne } = require('./collection')
+    const { collectBlock } = await import('./vendor/mindcraft/src/agent/library/skills.js')
+    const id = itemId(bot, block)
+    const shadow = copyServerSlots(bot)
+    const before = countInventorySlots(shadow)[id] || 0
+    const tracker = trackServerInventory(bot, shadow,
+      counts => (counts[id] || 0) > before, countInventorySlots)
+    const scoped = Object.create(bot, {
+      output: { value: '', writable: true },
+      modes: { value: { isOn: () => false } },
+      interrupt_code: { get: () => context.signal.aborted },
+      tool: { value: { equipForBlock: target => {
+        context.signal.throwIfAborted()
+        return bot.tool.equipForBlock(target, { getFromChest: false })
+      } } },
+      collectBlock: { value: { collect: target => collectOne(bot, target, context.signal) } },
+    })
+    try {
+      context.signal.throwIfAborted()
+      const collected = await collectBlock(scoped, block)
+      if (aborted(context)) return cancelled(context)
+      const verified = collected && await tracker.wait(1500)
+      if (aborted(context)) return cancelled(context)
+      return verified
+        ? { status: 'arrived', evidence: { verified: true, item: block } }
+        : { status: 'failed', evidence: { verified: false, reason: 'no_server_confirmed_pickup' } }
+    } finally {
+      tracker.off()
+    }
+  },
+})
+
 define('chop', {
   args: {
     log: { type: 'string', default: 'oak_log', maxLength: 64 },
@@ -753,7 +793,23 @@ define('craft', {
     const originalPutAway = bot.putAway
     if (live && forcePutAway && typeof bot.putAway === 'function') bot.putAway = async () => {}
     try {
-      await bot.craft(recipe, batches, table)
+      if (bot.version && !table) {
+        const { initializeData } = await import('./vendor/mindcraft/src/utils/mcdata.js')
+        const { craftRecipe } = await import('./vendor/mindcraft/src/agent/library/skills.js')
+        initializeData(bot.version)
+        const scoped = Object.create(bot, {
+          output: { value: '', writable: true },
+          armorManager: { value: { equipAll() {} } },
+          recipesFor: { value: (_id, _metadata, _count, requestedTable) => requestedTable ? [] : [recipe] },
+          craft: { value: (selected, count) => {
+            context.signal?.throwIfAborted()
+            return bot.craft(selected, count, null)
+          } },
+        })
+        await craftRecipe(scoped, args.item, batches)
+      } else {
+        await bot.craft(recipe, batches, table)
+      }
     } finally {
       if (bot.putAway !== originalPutAway) bot.putAway = originalPutAway
     }

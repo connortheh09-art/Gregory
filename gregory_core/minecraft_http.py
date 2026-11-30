@@ -153,7 +153,7 @@ class HttpExecutor:
                 say = answer['say']
                 return {'say': say if gate.may_say(say, use_receipt=False) else '', 'token': None}
             if chat_turn is not None:
-                intent = self._chat_intent(intent, observed['state'])
+                intent = self._chat_intent(intent, dict(observed['state'], skills=observed.get('skills', ())))
             if intent['action'] == 'stop':
                 token = self.stop(gate)
             elif chat_turn is not None:
@@ -182,8 +182,11 @@ class HttpExecutor:
             bag = {}
             for item in state.get('inventory', ()):
                 bag[item['name']] = bag.get(item['name'], 0) + item['count']
-            if bag.get('oak_planks', 0) < 4 and bag.get('oak_log', 0) >= 1:
-                return dict(action='craft', item='oak_planks', count=4, then_table=True)
+            if bag.get('oak_planks', 0) < 4:
+                if bag.get('oak_log', 0) >= 1:
+                    return dict(action='craft', item='oak_planks', count=4, then_table=True)
+                if 'collect_block' in state.get('skills', ()):
+                    return dict(action='collect_block', block='oak_log', then_planks=True)
         return intent
 
     def stop(self, gate):

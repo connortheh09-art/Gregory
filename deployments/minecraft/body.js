@@ -88,6 +88,7 @@ async function main() {
   })
   // 4.x loads plugins per bot, not on the module.
   bot.loadPlugin(pathfinder)
+  bot.loadPlugin(require('mineflayer-collectblock').plugin)
   bot.on('path_update', (r) => {
     const n = r && r.path ? r.path.length : 0
     console.log('[path]', r && r.status, 'nodes=' + n, 'time=' + (r && r.time) + 'ms')
@@ -134,10 +135,16 @@ async function main() {
     })
     const owner = String(process.env.MC_OWNER_UUID || '').toLowerCase().replaceAll('-', '')
     if (PORT !== 25566 && /^[0-9a-f]{32}$/.test(owner)) {
+      let trusted = false
+      const normalize = uuid => String(uuid || '').toLowerCase().replaceAll('-', '')
+      bot._client.on('player_remove', packet => {
+        if (packet.players?.some(uuid => normalize(uuid) === owner)) trusted = false
+      })
+      bot.on('end', () => { trusted = false })
       bot._client.on('playerChat', packet => {
-        const sender = String(packet.sender || '').toLowerCase().replaceAll('-', '')
-        if (sender !== owner || packet.targetName != null) return
-        if (packet.verified !== true) {
+        if (normalize(packet.sender) !== owner || packet.targetName != null) return
+        if (packet.verified === true) trusted = true
+        if (!trusted) {
           log('OWNER_CHAT_DROP signature not verified')
           return
         }
