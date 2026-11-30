@@ -141,11 +141,38 @@ class ActionRunner {
     if (moved >= this.stallProgress) return
     if (this.bot.pathfinder && this.bot.pathfinder.setGoal) this.bot.pathfinder.setGoal(null)
     if (this.bot.clearControlStates) this.bot.clearControlStates()
+    // A stalled skill has to stop working, not just be reported: abort the skill's own signal.
+    if (active.abort) active.abort()
     this._settle(active, 'stalled', {
       seconds: round((this.now() - active.started) / 1000),
       moved: round(moved),
       digCompleted: false,
       at: { x: round(p.x), y: round(p.y), z: round(p.z) },
+    })
+  }
+
+
+  /** Movement skills called through invoke() get the same stall coverage as goto/follow.
+   *  Crafting is deliberately exempt: standing still is exactly what a craft looks like, so a
+   *  movement timer there would report a healthy craft as stalled. */
+  track(token, fn) {
+    return new Promise(resolve => {
+      const p = this.bot.entity && this.bot.entity.position
+      const controller = new AbortController()
+      const active = {
+        token, kind: 'skill', target: null, started: this.now(), settled: false,
+        origin: p ? { x: p.x, z: p.z } : null, dug: false, resolve,
+        abort: () => controller.abort(),
+      }
+      active.stallTimer = this.setInterval(() => this._stallCheck(active), 500)
+      this.active = active
+      Promise.resolve()
+        .then(() => fn(controller.signal))
+        .then(outcome => {
+          if (active.settled) return
+          this._settle(active, (outcome && outcome.status) || 'failed', (outcome && outcome.evidence) || {})
+          resolve(Object.assign({ token, skill: token }, outcome))
+        })
     })
   }
 

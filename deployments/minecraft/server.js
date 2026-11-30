@@ -46,6 +46,10 @@ function send(res, status, payload) {
  *   stateOf () => state object for the snapshot
  *   token   shared bearer secret
  */
+// Skills that travel through the world. Anything else (craft, smelt, toss, inventory) stands still
+// on purpose and must not be judged by a movement timer.
+const MOVING = new Set(['chop', 'mine', 'find_blocks'])
+
 function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
   if (!runner || typeof stateOf !== 'function') throw new Error('runner and stateOf required')
   if (typeof token !== 'string' || token.length < 16) throw new Error('bounded token required')
@@ -82,11 +86,16 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
         const controller = new AbortController()
         activeSkill = { id, controller, reason: null }
         try {
-          const outcome = await invoke(runner.bot, intent.skill, intent.args || {}, {
+          // Skill runs take the same path as goto/follow, so a hang ends as `stalled` instead of
+          // silence. Only skills that are supposed to move: a craft stands still by definition.
+          const call = signal => invoke(runner.bot, intent.skill, intent.args || {}, {
             runner,
-            signal: controller.signal,
+            signal,
             abortReason: () => (activeSkill && activeSkill.id === id ? activeSkill.reason : null),
           })
+          const outcome = MOVING.has(intent.skill)
+            ? await runner.track(intent.skill, signal => call(signal))
+            : await call(controller.signal)
           return Object.assign({ token: id, skill: intent.skill }, outcome)
         } finally {
           if (activeSkill && activeSkill.id === id) activeSkill = null
