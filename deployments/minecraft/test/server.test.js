@@ -16,6 +16,8 @@ function fakeRunner() {
     follow: async (id, entity) => ({ token: id, status: 'arrived', evidence: {} }),
     jump: async id => ({ token: id, status: 'jumped', evidence: {} }),
     look: async id => ({ token: id, status: 'looked', evidence: {} }),
+    // Same contract as the real runner: run the skill under a watcher and hand back its outcome.
+    track: async (id, fn) => fn(new AbortController().signal),
     stop: () => ({ token: 3, status: 'cancelled', evidence: { elapsed: 1 } }),
     current: () => null,
   }

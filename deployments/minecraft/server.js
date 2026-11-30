@@ -5,7 +5,7 @@
 
 const http = require('node:http')
 const crypto = require('node:crypto')
-const { invoke, list } = require('./skills')
+const { invoke, list, moves: skillMoves } = require('./skills')
 
 const MAX_BODY = 64 * 1024
 
@@ -46,10 +46,6 @@ function send(res, status, payload) {
  *   stateOf () => state object for the snapshot
  *   token   shared bearer secret
  */
-// Skills that travel through the world. Anything else (craft, smelt, toss, inventory) stands still
-// on purpose and must not be judged by a movement timer.
-const MOVING = new Set(['chop', 'mine', 'find_blocks'])
-
 function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
   if (!runner || typeof stateOf !== 'function') throw new Error('runner and stateOf required')
   if (typeof token !== 'string' || token.length < 16) throw new Error('bounded token required')
@@ -88,12 +84,18 @@ function createServer({ runner, stateOf, token, host = '127.0.0.1' }) {
         try {
           // Skill runs take the same path as goto/follow, so a hang ends as `stalled` instead of
           // silence. Only skills that are supposed to move: a craft stands still by definition.
+          // Two reasons to abort now: the caller (death, owner stop) and the runner's stall. The
+          // skill must see both, or wrapping it in the runner would hide a death.
           const call = signal => invoke(runner.bot, intent.skill, intent.args || {}, {
             runner,
-            signal,
+            signal: signal && typeof AbortSignal.any === 'function'
+              ? AbortSignal.any([controller.signal, signal])
+              : (signal || controller.signal),
             abortReason: () => (activeSkill && activeSkill.id === id ? activeSkill.reason : null),
           })
-          const outcome = MOVING.has(intent.skill)
+          // Coverage comes from the skill's own `moves` flag (default true), not from a list here:
+          // a new travelling skill is watched without anyone remembering to add it.
+          const outcome = skillMoves(intent.skill)
             ? await runner.track(intent.skill, signal => call(signal))
             : await call(controller.signal)
           return Object.assign({ token: id, skill: intent.skill }, outcome)

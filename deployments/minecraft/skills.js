@@ -15,7 +15,9 @@ function define(id, spec) {
   if (typeof spec.check !== 'function' || typeof spec.run !== 'function') {
     throw new Error(`skill ${id} needs check and run`)
   }
-  SKILLS.set(id, Object.assign({ id, args: {}, timeoutMs: 60000 }, spec))
+  // moves defaults to true so a new travelling skill is covered by the stall detector without
+  // anyone remembering to register it. Standing-still skills opt out with moves: false.
+  SKILLS.set(id, Object.assign({ id, args: {}, timeoutMs: 60000, moves: true }, spec))
 }
 
 function list() {
@@ -141,4 +143,10 @@ async function invoke(bot, id, args = {}, context = {}) {
   return { status, skill: id, durationMs: Date.now() - started, evidence }
 }
 
-module.exports = { define, invoke, list, describe, validate, withTimeout, SUCCESS_STATUSES, FAILURE_STATUSES }
+// Fail closed: an unknown id counts as moving, so it gets watched rather than silently skipped.
+function moves(id) {
+  const skill = SKILLS.get(id)
+  return skill ? skill.moves !== false : true
+}
+
+module.exports = { define, invoke, list, describe, validate, withTimeout, moves, SUCCESS_STATUSES, FAILURE_STATUSES }

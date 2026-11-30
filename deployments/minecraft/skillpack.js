@@ -124,6 +124,7 @@ function cancelled(context) {
 }
 
 define('inventory', {
+  moves: false,
   args: {},
   async check() { return { ok: true } },
   async run(bot) {
@@ -132,6 +133,7 @@ define('inventory', {
 })
 
 define('find_blocks', {
+  moves: false,
   args: {
     name: { type: 'string', required: true, maxLength: 64 },
     radius: { type: 'number', default: 32 },
@@ -283,6 +285,7 @@ define('mine', {
 })
 
 define('craft', {
+  moves: false,
   args: {
     item: { type: 'string', required: true, maxLength: 64 },
     count: { type: 'number', default: 1 },
@@ -360,6 +363,7 @@ define('craft', {
 })
 
 define('smelt', {
+  moves: false,
   args: {
     item: { type: 'string', required: true, maxLength: 64 },
     count: { type: 'number', default: 1 },
@@ -443,6 +447,7 @@ define('smelt', {
 })
 
 define('toss', {
+  moves: false,
   args: {
     item: { type: 'string', required: true, maxLength: 64 },
     count: { type: 'number', default: 1 },
