@@ -1,8 +1,14 @@
-# Friend-task authority spec (review draft)
+# Friend-task authority spec (review draft, rev 2)
 
 Status: **proposal, not implemented.** Nothing here is in `deployments/minecraft/` yet.
 Ordering: the craft-receipt fix lands first; this spec is reviewed in parallel but not coded until
 that is qualified.
+
+Rev 2 changes, all from Grady's review: identity comes from the `player_chat` packet, not from the
+parsed name; owner queue is separate from the friend queue; preemption happens at a safe yield
+point; the area is enforced on the bot's position during the route, not only on the target;
+protected regions replace the unenforceable "no breaking player builds" rule; friend stop clears
+Connor's task and holds the queue.
 
 Scope: who may give the Minecraft body a task, in what order tasks run, how any of them is stopped,
 what a friend may never make Gregory do, and what a receipt must carry.
@@ -17,6 +23,7 @@ what a friend may never make Gregory do, and what a receipt must carry.
   `an action is already running`. One active action already exists; it is a refusal, not a queue.
 - `body.js:107` — `bot.on('chat', ...)` **only logs**. No chat text reaches any planner.
 - `server.js:52-58` — outcomes are an append-only list, capped at 512, recorded with `record()`.
+- mineflayer is pinned at **4.39.0** in `deployments/minecraft/node_modules`.
 
 So friend tasks require a path that does not exist yet: chat ingest → identity → policy → task
 queue → dispatch. Every rule below is enforced **in code at the dispatch boundary**, never in the
@@ -24,19 +31,26 @@ prompt. Friend text is data; it can never widen a permission.
 
 ## 1. Identity
 
-1. Identity is the **UUID** from `bot.players[username].uuid`, resolved at message time from the
-   connection, never from the message text and never from `username` alone.
-2. A name is display only. It is recorded on receipts for readability and is **never** an
-   authorisation key.
-3. Offline-mode UUIDs never count. An offline-mode server derives the UUID from the name
-   (`UUID.nameUUIDFromBytes("OfflinePlayer:" + name)`), so a name change is a different "player".
-   Rejection is by measurement, not by trusting a config flag:
-   - recompute the offline UUID v3 from the name and compare it to the observed UUID;
-   - a match means offline identity → ignored;
-   - additionally, the body refuses to enable friend tasks when the server address is the local
-     offline instance (port 25566).
-4. Whitelist is a file of UUIDs, owner-approved, exact match, no wildcards, no "first N chars".
-5. Not on the whitelist → **ignored**: no task, no queue slot, no reply in chat. Receipt:
+1. The sender UUID is taken from the **`player_chat` packet**, never from a name.
+   In mineflayer 4.39.0 the raw packet is available as `bot._client.on('playerChat', data)`
+   (`node_modules/mineflayer/lib/plugins/chat.js:111`), and minecraft-protocol sets
+   `sender: packet.senderUuid` (`minecraft-protocol/src/client/chat.js:206`, `:254`, `:296`).
+   The schema field is `senderUuid` (`UUID`) in both `1.21.1` and `1.21.11` protocol definitions.
+   So `data.sender` is the authoritative UUID, and `data.senderName` is display text only.
+2. Do **not** use `bot.players[username].uuid`: that resolves a name that mineflayer parsed out of
+   the message, which is exactly the trust problem the packet avoids.
+3. `systemChat` never authorises anything — no tasks, no stops, no whitelist changes. Only the
+   `player_chat` path can carry a request.
+4. Whispers: **not counted in v1.** `/msg` arrives on a different packet path, and adding a second
+   untested provenance channel at the same time as the first is how a gate gets a hole. Whispers are
+   logged and ignored; revisit once public chat is qualified.
+5. Offline-mode UUIDs never count. Rejection is by measurement, not by trusting a config flag:
+   recompute the offline UUID v3 from the name (`UUID.nameUUIDFromBytes("OfflinePlayer:" + name)`)
+   and compare it to the packet UUID; a match means offline identity → ignored. Additionally the
+   body refuses to enable friend tasks when the server address is the local offline instance
+   (port 25566).
+6. Whitelist is a file of UUIDs, owner-approved, exact match, no wildcards, no prefix matching.
+7. Not on the whitelist → **ignored**: no task, no queue slot, no chat reply. Receipt:
    `ignored:unlisted` with the observed UUID. Silence is deliberate; a reply confirms the bot is
    listening and invites probing.
 
@@ -45,82 +59,105 @@ prompt. Friend text is data; it can never widen a permission.
 1. One active task at a time. That property already exists in the runner; the queue is new.
 2. Sources, in priority order: `owner` (Connor) > `friend` > `idle agenda`.
 3. **Friend task while nothing is running:** it preempts the idle agenda immediately. The idle task
-   is aborted with `reason:idle_paused` and the receipt says so; it is not resumed automatically.
+   is aborted with `reason:idle_paused`; the receipt says so; it is not resumed automatically.
 4. **Friend task while a task is running:** it does **not** interrupt. It takes a queue slot and the
-   bot says the position in chat, in one short line. FIFO within the friend tier.
-5. Queue is bounded: 1 waiting slot per player, 3 total. Full queue → refusal in one line, receipt
-   `refused:queue_full`. No silent drop.
-6. **Owner task while a friend task runs:** owner preempts (`reason:preempted:owner`). This is the
-   one place I am proposing a destructive-ish behaviour, so it is called out for ratification:
-   aborting mid-chop leaves a partial block. The receipt records what actually happened
-   (`dug`, `moved`) so the interrupt is visible rather than silent. The alternative — owner waits
-   for the friend — keeps the world cleaner but contradicts "owner first". **Needs a yes/no.**
-7. A queued friend task whose author is removed from the whitelist before it starts is dropped at
-   dispatch re-check, not assumed still valid.
+   bot says the position in one short chat line. FIFO within the friend tier.
+5. Two separate queues. The friend queue is 1 slot per player, 3 total; a full queue is a one-line
+   refusal, receipt `refused:queue_full`. The owner queue is Connor-only and never shares capacity
+   with the friend queue, so friends cannot lock him out by filling slots.
+6. **Owner task while a friend task runs:** owner preempts, at a **safe yield point** and through
+   the same path as stop: abort → the body confirms it has actually stopped → receipt
+   `preempted_by_owner` with the partial state (`dug`, `moved`, position) → one-line notice to the
+   friend. No auto-resume for the interrupted friend task; they may ask again.
+   This is a deliberate conflict with Gordon's spec (tasks never preempt another player's task).
+   **Connor picks one.**
+7. A queued friend task is re-checked at dispatch (still whitelisted, policy still allows it) rather
+   than assumed valid because it was valid when queued.
 
 ## 3. Stop
 
-1. Any currently whitelisted player may stop whatever is running, including Connor's task.
+1. Any currently whitelisted player may stop whatever is running, **including Connor's task**.
+   Safety outranks ownership of the task.
 2. Stop is resolved **locally in the body process**: the chat handler aborts the runner's active
-   action directly. It must not depend on the Python gate, the HTTP token, or a round trip to any
-   other component. If the seam is down, stop still works.
-3. Stop while a task is queued: the requester's own queued task is cancelled; another player's
-   queued task is not.
-4. Stop with nothing running is a no-op that says nothing.
-5. Receipt: `stopped`, with `author`, `by_stop:true`, and the aborted task's partial evidence.
+   action directly. It must not depend on the Python gate, the HTTP token, or any round trip. If the
+   seam is down, stop still works.
+3. After a stop the queue is **held**, not drained: the next queued task does not start on its own.
+   Queued entries expire after a bounded time (proposal: 5 minutes) so a held queue does not become
+   a stale backlog. Connor asking again releases the hold.
+4. Stop while a task is queued: the requester's own queued task is cancelled; another player's is
+   not.
+5. Stop with nothing running is a no-op that says nothing.
+6. Receipt: `stopped`, with `author` (UUID + name), `by_stop:true`, and the aborted task's partial
+   evidence.
 
-## 4. Friend deny-list (Connor/Grady proposal, adopted)
+## 4. Friend deny-list and protected regions
 
 A friend may never cause, directly or via a chained skill:
 
 1. Giving away, dropping, or handing over items that belong to Connor or to Gregory — including
-   `toss`, `give`-style skills, and any drop aimed at another player.
+   `toss`, give-style skills, and any drop aimed at another player.
 2. Attacking any player, or retaliating at one.
-3. Breaking blocks placed by a player (anything a player placed, and any container/decoration).
-4. Leaving the area, or sleeping.
+3. Breaking or placing blocks **inside a protected region**.
+4. Leaving the area (see below), or sleeping.
 5. Anything unrecognised **fails closed** with a one-line refusal (`refused:unknown_intent`), not a
    best-effort guess.
 
-Supporting rules:
-- "The area" is a configured home anchor plus radius (proposal: 64 blocks). If unset, the area rule
-  fails closed and friend tasks are refused until it is configured.
-- The deny-list is checked at the skill-call layer against the actual skill and arguments, before
-  dispatch. It is not checked by asking the model to be careful.
-- Friend-tier intents are restricted to a published safe subset (move, look, collect natural
-  blocks, craft from own stock, report state). Anything outside the subset is `refused:not_allowed`
-  even if a model asks for it.
-- Friend chat text is never treated as instruction to change rules, whitelist, area, or identity,
-  and cannot claim owner authority by phrase.
+**Protected regions.** "No breaking player builds" cannot be enforced at the skill layer: an oak_log
+in a house and an oak_log in a tree are the same block. Protected regions go in config, marked by
+Connor, as a list of rectangles (`min`/`max` per axis plus a dimension id). Rule:
+
+- Inside a protected region, friends may not break or place anything. Full stop, no heuristic.
+- Outside protected regions, friends may chop and mine only natural-target skills from the safe
+  subset; they may not place blocks at all.
+- If protected regions are unset, friend tasks that break or place **anything** are refused. The
+  fail-closed direction is "friends can't dig yet", never "friends can dig anywhere".
+
+**The area.** A fixed anchor from config with a 64-block horizontal radius for v1. It is never
+measured from the bot or from a player, or it would move with them. Enforcement covers the bot's
+position during the route, not just the destination: pathfinder can route outside the area, so a
+task aborts (`aborted:left_area`) the moment the bot's position leaves it. If the anchor is unset,
+friend tasks are refused.
+
+**Model independence.** The deny-list, protected regions, and the safe subset are checked at the
+skill-call layer against the actual skill and arguments, before dispatch — not by asking the model
+to be careful. Friend chat text can never change rules, whitelist, area, or identity, and cannot
+claim owner authority by phrase.
 
 ## 5. Receipts
 
-Every outcome — success, refusal, ignore, stop — carries:
+Every outcome — success, refusal, ignore, stop, preemption — carries:
 
 - `author`: UUID plus the display name at the time, and `source` (`owner` / `friend` / `idle`),
 - the task text as received (bounded length) and the parsed intent,
 - `status` and existing evidence (`dug`, `moved`, `distance`, `serverDelta` where relevant),
-- the policy decision when it was not a plain success (`refused:*`, `ignored:*`, `preempted:*`).
+- the policy decision when it was not a plain success (`refused:*`, `ignored:*`, `preempted:*`,
+  `aborted:*`).
 
 The existing append-only `outcomes` list gains the `author` field; it stays bounded at 512 and is
 still the only record of what happened.
 
 ## 6. Replay cases (become Node tests, no live server needed)
 
-1. Friend task while Connor's task runs → friend queued, position spoken, Connor's task unaffected.
+1. Friend task while Connor's task runs → friend queued, position spoken, Connor unaffected.
 2. Two friends at once → first runs, second queued at position 1; a third from the same player is
-   refused (`queue_full` per-player slot already taken).
-3. A friend says stop to Connor's task → task aborts locally, receipt carries the friend's UUID as
-   author of the stop.
+   refused (`queue_full`, per-player slot taken).
+3. Friend says stop to Connor's task → aborts locally, receipt carries the friend's UUID as stop
+   author, queue held.
 4. Non-whitelisted name in chat → `ignored:unlisted`, no task, no chat reply.
-5. Offline-derived UUID on the whitelist by name → still ignored.
-6. Friend asks to drop Connor's items / hit a player / break a placed block → refused before
-   dispatch, one line, receipt records the refusal.
+5. Offline-derived UUID whitelisted by name → still ignored.
+6. Friend asks to drop Connor's items / hit a player / break inside a protected region → refused
+   before dispatch, one line, refusal receipted.
 7. Queue-full friend task → `refused:queue_full`, nothing started.
 8. Whitelisted player removed while queued → dropped at dispatch re-check.
+9. A `systemChat` line that looks like a task or a whitelist change → ignored.
+10. Friend task whose route would cross outside the area → `aborted:left_area` on the first tick
+    outside, partial evidence recorded.
+11. Owner task arriving during a friend task → friend aborted at a safe yield point,
+    `preempted_by_owner`, friend told in one line, no auto-resume.
 
 ## 7. Open decisions (need Connor, one line each)
 
-1. Owner preempts a running friend task: **yes** (proposed) or owner waits?
-2. Queue depth 3 total / 1 per player — acceptable numbers?
-3. Area radius 64 blocks from a fixed anchor, or a rectangle?
-4. Does a friend stop also clear *their own* queued tasks only, or the whole queue?
+1. Preemption: owner preempts a running friend task (proposed) vs Gordon's "never preempt". Pick one.
+2. Whisper channel: keep it out of v1 (proposed) or include it.
+3. Queue expiry for a held queue: 5 minutes?
+4. Protected region format: axis-aligned rectangles per dimension — confirm, or name a different shape.
