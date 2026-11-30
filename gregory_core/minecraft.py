@@ -252,7 +252,7 @@ def decide(core, question, state, *, recipe_lookup=None, skills=(), chat=False):
     ), ensure_ascii=False)
     prompt = ('Use only the offered actions and current game evidence. '
               'Never claim an action happened without a verified result.\n'
-              f'MINECRAFT_STATE: {context}\nCURRENT_OWNER_REQUEST: {json.dumps(question, ensure_ascii=False)}')
+              f'CURRENT GAME ADAPTER: Minecraft\nMINECRAFT_STATE: {context}\nCURRENT_OWNER_REQUEST: {json.dumps(question, ensure_ascii=False)}')
 
     if chat:
         prompt += ('\nThis is an owner chat pilot. Ordinary conversation must return null intent and empty say. '

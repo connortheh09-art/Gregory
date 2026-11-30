@@ -24,3 +24,14 @@ Test: “Can you walk around in GMod?” acknowledges supported avatar control; 
 ## License / attribution
 
 [Pinned LICENSE](https://github.com/moeru-ai/airi/blob/1884f56565e79a85a07a869033d339964e8e2009/LICENSE): MIT, Neko Ayaka. Preserve applicable copyright/license notices if code is copied; audit dependency, model and asset terms separately. No AIRI code or dependencies imported here.
+
+## Minecraft + Discord pilot — 2026-11-30
+
+Adapt the pinned Minecraft bridge's separation of chat signals from execution.
+Gregory already has authenticated body chat admission, boot-bound dispatch and
+verified craft receipts. Reuse that slot for Discord with a source message ID
+for return routing; supply live Minecraft context in each decision. No upstream
+code or new memory authority is needed. Offline acceptance checks cross-source
+busy handling, local stop invalidation, and source-only reply routing. Live
+acceptance requires one Discord request to produce server-confirmed craft
+receipts and one Discord reply without another Core or model instance.

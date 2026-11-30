@@ -151,6 +151,7 @@ async function main() {
         server.ownerChat(packet.plainMessage)
       })
     }
+    bot.once('end', () => server.close())
     interrupt = server.interrupt
     server.on('error', error => log('HTTP_ERR ' + (error && error.message)))
     server.listen(BIND_PORT, '127.0.0.1', () => log('BODY listening 127.0.0.1:' + BIND_PORT))

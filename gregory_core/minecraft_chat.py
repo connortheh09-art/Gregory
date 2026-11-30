@@ -1,5 +1,7 @@
 """Opt-in loopback owner-chat pilot. Run with python -m gregory_core.minecraft_chat."""
+import asyncio
 import os
+from threading import Event
 import time
 
 from gregory_core.minecraft import ActionGate
@@ -40,10 +42,17 @@ def play(core, executor, gate, turn):
     return "I couldn't verify completion before the deadline."
 
 
-def serve(core, executor):
+def serve(core, executor, closing):
     gate = ActionGate()
-    while True:
-        observed = executor.state()
+    delay = .25
+    while not closing.is_set():
+        try:
+            observed = executor.state()
+        except ExecutorRefused:
+            closing.wait(delay)
+            delay = min(delay * 2, 5)
+            continue
+        delay = .25
         turn = observed.get('chatTurn')
         if not turn:
             time.sleep(.15)
@@ -60,12 +69,34 @@ def serve(core, executor):
             continue
 
 
+async def serve_with_discord(core, executor, closing, token_file):
+    from gregory_core.minecraft_discord import run
+
+    # Separate HTTP client; only the game worker owns the Core and ActionGate.
+    ingress = HttpExecutor(executor.base_url, executor.token)
+    worker = asyncio.create_task(asyncio.to_thread(serve, core, executor, closing))
+    listener = asyncio.create_task(run(ingress, token_file))
+    try:
+        done, _ = await asyncio.wait((worker, listener), return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        closing.set()
+        listener.cancel()
+        await asyncio.gather(listener, worker, return_exceptions=True)
+
+
 def main():
     provider = LMStudioProvider(os.environ['MC_MODEL_ENDPOINT'], os.environ['MC_MODEL_ID'])
     executor = HttpExecutor('http://127.0.0.1:' + os.getenv('BODY_PORT', '25577'), os.environ['BODY_TOKEN'])
     core = Core(os.environ['MC_CORE_ROOT'], provider=provider).start()
+    closing = Event()
     try:
-        serve(core, executor)
+        token_file = os.getenv('MC_DISCORD_TOKEN_FILE')
+        if token_file:
+            asyncio.run(serve_with_discord(core, executor, closing, token_file))
+        else:
+            serve(core, executor, closing)
     finally:
         core.call('stop')
 

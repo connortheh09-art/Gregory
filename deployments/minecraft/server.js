@@ -59,6 +59,15 @@ function createServer({ runner, stateOf, token, chat = null, host = '127.0.0.1' 
   let nextId = 1
   let chatTurn = null
   let chatSequence = 0
+  const discordReplies = new Map()
+  function finishChat(turn, say) {
+    if (turn.discord) {
+      discordReplies.set(turn.discord, say)
+      if (discordReplies.size > 128) discordReplies.delete(discordReplies.keys().next().value)
+    } else if (say) {
+      chat(say)
+    }
+  }
 
   const record = outcome => {
     const event = Object.assign({ id: nextId++ }, outcome)
@@ -140,6 +149,23 @@ function createServer({ runner, stateOf, token, chat = null, host = '127.0.0.1' 
         const since = Number(url.searchParams.get('since') || 0)
         return reply(res, 200, { ok: true, events: outcomes.filter(e => e.id > since) })
       }
+      if (req.method === 'POST' && url.pathname === '/discord-chat') {
+        const body = await readJson(req)
+        if (typeof body?.id !== 'string' || !/^[0-9]{17,20}$/.test(body.id) || !validChat(body.text)) {
+          return reply(res, 400, { ok: false, error: 'invalid Discord turn' })
+        }
+        if (chatTurn?.discord !== body.id && !discordReplies.has(body.id)) {
+          const say = admitChat(body.text, body.id)
+          if (say !== undefined) finishChat({ discord: body.id }, say)
+        }
+        return reply(res, 200, { ok: true })
+      }
+      if (req.method === 'GET' && url.pathname === '/discord-reply') {
+        const id = url.searchParams.get('id')
+        if (chatTurn?.discord === id) return reply(res, 200, { ok: true })
+        if (!discordReplies.has(id)) return reply(res, 409, { ok: false, error: 'Discord turn expired' })
+        return reply(res, 200, { ok: true, say: discordReplies.get(id) })
+      }
       if (req.method === 'POST' && url.pathname === '/chat-reply') {
         const body = await readJson(req)
         if (!chat || !chatTurn || body?.boot !== bootId || body?.turn !== chatTurn.id ||
@@ -147,8 +173,9 @@ function createServer({ runner, stateOf, token, chat = null, host = '127.0.0.1' 
             body.say.trimStart().startsWith('/')) {
           return reply(res, 409, { ok: false, error: 'invalid or expired chat reply' })
         }
+        const completed = chatTurn
         chatTurn = null
-        if (body.say) chat(body.say)
+        finishChat(completed, body.say)
         return reply(res, 200, { ok: true })
       }
       if (req.method === 'POST' && url.pathname === '/act') {
@@ -186,25 +213,33 @@ function createServer({ runner, stateOf, token, chat = null, host = '127.0.0.1' 
     return { interrupted: true, token: activeSkill.id, reason: activeSkill.reason }
   }
 
-  server.ownerChat = text => {
-    if (!chat || typeof text !== 'string' || !text.trim() || text.length > 256) return
+  const validChat = text => typeof text === 'string' && text.trim() && text.length <= 256
+
+  function admitChat(text, discord) {
     // Keep these directives aligned with greg_voice_protocol.stop_text.
     const directive = text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/^gregory /, '')
     if (/^(?:stop|wait|halt|freeze|stop moving|stop now|stand still|stay still|don t move|do not move)$/.test(directive)) {
-      const pending = chatTurn !== null
+      const pending = chatTurn
       chatTurn = null
       const interrupted = server.interrupt('stopped')
       const outcome = runner.stop()
       if (outcome.token != null) record(Object.assign({ source: 'stop' }, outcome))
-      chat(interrupted.interrupted ? "Stop requested; I can't confirm the skill has stopped yet." :
-        outcome.status === 'cancelled' ? 'Stopped.' : pending ? 'Request cancelled.' : 'Nothing is running.')
-      return
+      if (pending?.discord) {
+        finishChat(pending, interrupted.interrupted
+          ? "Stop requested; I can't confirm the skill has stopped yet."
+          : 'Request cancelled.')
+      }
+      return interrupted.interrupted ? "Stop requested; I can't confirm the skill has stopped yet." :
+        outcome.status === 'cancelled' ? 'Stopped.' : pending ? 'Request cancelled.' : 'Nothing is running.'
     }
-    if (chatTurn) {
-      chat('I’m already handling a request. Say stop to cancel it.')
-      return
-    }
-    chatTurn = { id: ++chatSequence, text }
+    if (chatTurn) return 'I’m already handling a request. Say stop to cancel it.'
+    chatTurn = { id: ++chatSequence, text, ...(discord && { discord }) }
+  }
+
+  server.ownerChat = text => {
+    if (!chat || !validChat(text)) return
+    const say = admitChat(text)
+    if (say) chat(say)
   }
 
   server.on('clientError', (err, socket) => socket.destroy())

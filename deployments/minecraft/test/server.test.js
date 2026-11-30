@@ -232,3 +232,39 @@ test('local owner stop invalidates late chat actions and replies', async () => {
     assert.deepStrictEqual(runner.calls, [])
   }, line => lines.push(line))
 })
+
+test('Discord and game chat share admission, replies and local stop', async () => {
+  const lines = []
+  await withServer(async (base, runner, server) => {
+    const action = '123456789012345671'
+    const stop = '123456789012345672'
+    const completed = '123456789012345673'
+    const read = route => fetch(base + route, { headers }).then(response => response.json())
+    const post = (route, body) => fetch(base + route, {
+      method: 'POST', headers, body: JSON.stringify(body),
+    })
+    const admit = (id, text) => post('/discord-chat', { id, text })
+    const receipt = id => read('/discord-reply?id=' + id)
+
+    assert.equal((await admit(action, 'go to the pond')).status, 200)
+    const { boot, chatTurn } = await read('/state')
+    assert.equal(chatTurn.discord, action)
+    assert.equal((await receipt(action)).say, undefined)
+    server.ownerChat('make a crafting table')
+    assert.match(lines.pop(), /already handling/)
+    assert.equal((await admit(stop, 'stop')).status, 200)
+    assert.equal((await receipt(action)).say, 'Request cancelled.')
+    assert.equal((await receipt(stop)).say, 'Stopped.')
+    assert.equal((await post('/chat-reply', { boot, turn: chatTurn.id, say: 'Arrived.' })).status, 409)
+
+    assert.equal((await admit(completed, 'make a crafting table')).status, 200)
+    const next = (await read('/state')).chatTurn
+    assert.equal((await post('/chat-reply', {
+      boot, turn: next.id, say: 'Crafted a crafting table.',
+    })).status, 200)
+    assert.equal((await receipt(completed)).say, 'Crafted a crafting table.')
+    await admit(completed, 'make a crafting table')
+    assert.equal((await read('/state')).chatTurn, null)
+    assert.deepEqual(lines, [])
+  }, line => lines.push(line))
+})
