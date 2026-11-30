@@ -68,6 +68,21 @@ function countByType (slots) {
   return counts
 }
 
+// The delta must be satisfied by real inventory slots. Window slot 0 is the 2x2 crafting RESULT and
+// 1-4 are the grid: a result sitting there has not been delivered, and counting it would confirm a
+// craft that only exists inside the crafting window. The cursor is not a slot in this array at all.
+function countInventorySlots (slots) {
+  const out = {}
+  for (let index = 9; index <= 44; index++) {
+    const item = slots && slots[index]
+    if (!item || !item.count) continue
+    const id = item.type !== undefined ? item.type : notchId(item)
+    if (id === null || id === undefined || id <= 0) continue
+    out[id] = (out[id] || 0) + item.count
+  }
+  return out
+}
+
 function applyServerPacket (slots, packetName, packet) {
   if (!slots || !packet) return
   if (packetName === 'window_items') {
@@ -245,7 +260,7 @@ function deltaMatches (before, after, recipeDelta) {
 // Shadow of the player inventory that moves only on server packets, with a match predicate that is
 // RE-EVALUATED on demand. The craft path needs that: packets can land while `bot.craft()` is still
 // running, and a waiter created only afterwards would miss them and time out on a good craft.
-function trackServerInventory (bot, shadow, matches) {
+function trackServerInventory (bot, shadow, matches, count = countByType) {
   const client = bot && bot._client
   if (!client || typeof client.on !== 'function') {
     return { packets: () => 0, matched: () => false, check: () => false, wait: async () => false, off: () => {} }
@@ -256,7 +271,7 @@ function trackServerInventory (bot, shadow, matches) {
   const waiters = []
   const check = () => {
     if (matched) return true
-    const ok = matches(countByType(shadow), packets)
+    const ok = matches(count(shadow), packets)
     if (ok) {
       matched = true
       waiters.splice(0).forEach(fn => fn())
@@ -599,7 +614,7 @@ define('craft', {
     // craft prediction, and a prediction must never become its own receipt. A resync that merely
     // re-sends what we already had produces no delta and confirms nothing.
     const serverShadow = live ? copyServerSlots(bot) : null
-    const beforeCounts = serverShadow ? countByType(serverShadow) : null
+    const beforeCounts = serverShadow ? countInventorySlots(serverShadow) : null
     const recipeDelta = (recipe && recipe.delta) || []
     // Until the output actually lands in a slot, no packet may confirm anything: an item on the
     // cursor is not delivered. This flag holds the gate closed until the put-away attempt is done.
@@ -611,7 +626,12 @@ define('craft', {
     // Matches are evaluated against the server shadow only, and only once a delivery attempt has
     // been issued: an item on the cursor is not delivered, so no packet may confirm it.
     const tracker = live
-      ? trackServerInventory(bot, serverShadow, (counts) => deliveryAttempted && deltaMatches(beforeCounts, counts, recipeDelta))
+      ? trackServerInventory(
+        bot,
+        serverShadow,
+        (counts) => deliveryAttempted && deltaMatches(beforeCounts, counts, recipeDelta),
+        countInventorySlots,
+      )
       : null
     await bot.craft(recipe, batches, table)
     const cursorAfterCraft = bot.inventory && bot.inventory.selectedItem
@@ -644,7 +664,7 @@ define('craft', {
     }
     const afterIds = snapshotSettled.bag
     const gained = (bag(bot)[args.item] || 0) - (before[args.item] || 0)
-    const afterCounts = serverShadow ? countByType(serverShadow) : null
+    const afterCounts = serverShadow ? countInventorySlots(serverShadow) : null
     const deltaOk = serverShadow ? deltaMatches(beforeCounts, afterCounts, recipeDelta) : true
     // Cursor state from the SERVER when it told us. If a put-away was needed and the server never
     // reported the cursor, delivery is UNPROVEN: the receipt cannot say the item left it, so it

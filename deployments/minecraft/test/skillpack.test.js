@@ -174,6 +174,14 @@ function craftFixture({ mode = 'ok' } = {}) {
     craft: async () => {
       // mode 'nocursor': the server put the result away on its own, so nothing is left to deliver —
       // the bag changes are still reported, just no cursor packet.
+      if (mode === 'resultslot') {
+        // The server reports the output in window slot 0 — the 2x2 RESULT slot, not a bag slot.
+        slots[36] = null
+        slots[0] = { type: 332, count: 1, name: 'crafting_table' }
+        client.emit('set_slot', { windowId: 0, slot: 36, item: { itemId: 36, count: 0 } })
+        client.emit('set_slot', { windowId: 0, slot: 0, item: { itemId: 332, count: 1 } })
+        return
+      }
       if (mode === 'nocursor') {
         slots[36] = null
         slots[9] = { type: 332, count: 1, name: 'crafting_table' }
@@ -307,4 +315,19 @@ test('craft: no put-away needed does not require a cursor packet', async () => {
   assert.strictEqual(out.evidence.cursorUnproven, false)
   assert.strictEqual(out.evidence.cursorSource, 'not_needed')
   assert.strictEqual(out.evidence.verified, true)
+})
+
+// Grady's requirement: the delta must be satisfied by a real inventory slot. An output sitting in the
+// crafting result slot has not been delivered to the bag, so it cannot confirm the craft.
+test('craft: output in the result slot does not verify', async () => {
+  process.env.CRAFT_RECEIPT_MS = '150'
+  try {
+    const { bot } = craftFixture({ mode: 'resultslot' })
+    const out = await invoke(bot, 'craft', { item: 'crafting_table', count: 1 })
+    assert.strictEqual(out.evidence.inventoryUpdate.packets, 2, 'the packets arrived')
+    assert.strictEqual(out.evidence.inventoryUpdate.matched ?? out.evidence.inventoryUpdate.updates, 0)
+    assert.strictEqual(out.evidence.verified, false, 'a result-slot item is not delivered')
+  } finally {
+    delete process.env.CRAFT_RECEIPT_MS
+  }
 })
