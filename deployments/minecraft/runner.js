@@ -22,6 +22,12 @@ class ActionRunner {
     this.stuckMs = deps.stuckMs || 1000
     this.stuckForced = deps.stuckForced || 6
     this.stuckProgress = deps.stuckProgress || 0.5
+    // Second trigger, independent of server snap-backs: a goal that has gained no ground in
+    // stallMs with no completed dig is stalled too. The silent forest hang looked like this.
+    this.stallMs = deps.stallMs || 5000
+    this.stallProgress = deps.stallProgress || 0.5
+    this.setInterval = deps.setInterval || setInterval
+    this.clearInterval = deps.clearInterval || clearInterval
     this.active = null
   }
 
@@ -52,6 +58,8 @@ class ActionRunner {
     this.bot.removeListener('goal_reached', active.onReached)
     this.bot.removeListener('path_update', active.onPath)
     if (active.onForced) this.bot.removeListener('forcedMove', active.onForced)
+    if (active.onDug) this.bot.removeListener('diggingCompleted', active.onDug)
+    if (active.stallTimer && this.clearInterval) this.clearInterval(active.stallTimer)
     if (this.active === active) this.active = null
     active.resolve({ token: active.token, status, evidence: evidence || {} })
     return true
@@ -67,6 +75,12 @@ class ActionRunner {
         return
       }
       const active = { token, kind, target, started: this.now(), settled: false, resolve }
+      const p0 = this.bot.entity && this.bot.entity.position
+      active.origin = p0 && p0.clone ? p0.clone() : p0 ? { x: p0.x, y: p0.y, z: p0.z } : null
+      active.dug = false
+      active.onDug = () => { active.dug = true }
+      this.bot.on('diggingCompleted', active.onDug)
+      active.stallTimer = this.setInterval(() => this._stallCheck(active), 500)
       active.onReached = () => this._settle(active, 'arrived', { distance: 0 })
       active.onPath = result => {
         const status = result && result.status
@@ -93,7 +107,7 @@ class ActionRunner {
   /** Server corrections with no ground gained are the signature of a cell this body cannot leave.
    *  The watcher only reports; the caller decides whether to back off, blacklist, or retry. */
   _stuckWatcher(active) {
-    const p0 = this.bot.entity && this.bot.entity.position
+    const p0 = active.origin
     const origin = p0 && p0.clone ? p0.clone() : p0 ? { x: p0.x, y: p0.y, z: p0.z } : null
     const started = this.now()
     let forced = 0
@@ -115,6 +129,24 @@ class ActionRunner {
         at: { x: round(p.x), y: round(p.y), z: round(p.z) },
       })
     }
+  }
+
+  /** A goal with no horizontal progress and no finished dig is stalled, snap-backs or not. */
+  _stallCheck(active) {
+    if (active.settled || active.dug) return
+    const p = this.bot.entity && this.bot.entity.position
+    if (!active.origin || !p) return
+    if (this.now() - active.started < this.stallMs) return
+    const moved = Math.hypot(p.x - active.origin.x, p.z - active.origin.z)
+    if (moved >= this.stallProgress) return
+    if (this.bot.pathfinder && this.bot.pathfinder.setGoal) this.bot.pathfinder.setGoal(null)
+    if (this.bot.clearControlStates) this.bot.clearControlStates()
+    this._settle(active, 'stalled', {
+      seconds: round((this.now() - active.started) / 1000),
+      moved: round(moved),
+      digCompleted: false,
+      at: { x: round(p.x), y: round(p.y), z: round(p.z) },
+    })
   }
 
   goto(token, point, { within = 1 } = {}) {

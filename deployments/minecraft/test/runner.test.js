@@ -166,3 +166,40 @@ test('forced moves are not stuck when ground is being gained', async () => {
   const out = await run
   assert.equal(out.status, 'arrived')
 })
+
+test('a goal that gains no ground and finishes no dig is stalled, with no snap-backs at all', async () => {
+  const bot = fakeBot()
+  bot.entity = { position: { x: 0, y: 65, z: 0, clone() { return { x: this.x, y: this.y, z: this.z } } } }
+  let t = 1000
+  const timers = []
+  const r = runner(bot, {
+    now: () => t, stallMs: 5000,
+    setInterval: fn => { timers.push(fn); return timers.length },
+    clearInterval: () => {},
+  })
+  const run = r.goto('t3', { x: 10, y: 65, z: 0 })
+  for (let i = 0; i < 12; i += 1) { t += 500; timers.forEach(fn => fn()) }
+  const out = await run
+  assert.equal(out.status, 'stalled')
+  assert.equal(out.evidence.moved, 0)
+  assert.equal(out.evidence.digCompleted, false)
+  assert.equal(bot.goalsSet[bot.goalsSet.length - 1], null)
+})
+
+test('a completed dig suppresses the stall trigger', async () => {
+  const bot = fakeBot()
+  bot.entity = { position: { x: 0, y: 65, z: 0, clone() { return { x: this.x, y: this.y, z: this.z } } } }
+  let t = 1000
+  const timers = []
+  const r = runner(bot, {
+    now: () => t, stallMs: 5000,
+    setInterval: fn => { timers.push(fn); return timers.length },
+    clearInterval: () => {},
+  })
+  const run = r.goto('t4', { x: 10, y: 65, z: 0 })
+  bot.emit('diggingCompleted')
+  for (let i = 0; i < 12; i += 1) { t += 500; timers.forEach(fn => fn()) }
+  bot.emit('goal_reached')
+  const out = await run
+  assert.equal(out.status, 'arrived')
+})
