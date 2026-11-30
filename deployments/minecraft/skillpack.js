@@ -94,8 +94,10 @@ function applyServerPacket (slots, packetName, packet) {
 }
 
 function notchEntry (item) {
-  const id = notchId(item)
-  if (id === null) return null
+  // Raw protocol items carry itemId; already-parsed prismarine items carry type. Accept both, or a
+  // resync silently looks empty and the receipt never matches anything.
+  const id = item && item.type !== undefined && item.type !== null ? item.type : notchId(item)
+  if (id === null || id === undefined || id < 0) return null
   return { type: id, count: item.count || 0 }
 }
 
