@@ -137,6 +137,86 @@ async function putAwayCursor (bot, beforeClick) {
   }
 }
 
+// The server's own view of the cursor. mineflayer does not handle either of these packets (no
+// `set_cursor_item` listener in lib/), so `inventory.selectedItem` is a purely local guess and must
+// never be the thing that decides a receipt. Since 1.21.2 the cursor arrives as `set_cursor_item`
+// (field: `contents`); older servers reported it as `set_slot` on window -1. Both are tracked, and
+// whichever the version sends decides.
+function trackServerCursor (bot) {
+  const client = bot && bot._client
+  if (!client || typeof client.on !== 'function') {
+    return { seen: () => false, current: () => null, source: () => 'none', off: () => {} }
+  }
+  let seen = false
+  let current = null
+  let source = 'none'
+  const handlers = []
+  const consume = (packet, name) => {
+    if (name === 'set_cursor_item') {
+      current = notchEntry(packet && packet.contents)
+      seen = true
+      source = 'set_cursor_item'
+    } else if (name === 'set_slot' && packet && packet.windowId === -1) {
+      current = notchEntry(packet.item)
+      seen = true
+      source = 'set_slot:-1'
+    } else {
+      return
+    }
+    if (process.env.PACKET_DEBUG) {
+      console.log('[cursor] ' + source + ' -> ' + JSON.stringify(current))
+    }
+  }
+  for (const name of ['set_cursor_item', 'set_slot']) {
+    const handler = packet => consume(packet, name)
+    client.on(name, handler)
+    handlers.push([name, handler])
+  }
+  return {
+    seen: () => seen,
+    current: () => current,
+    source: () => source,
+    off: () => handlers.forEach(([name, handler]) => client.removeListener(name, handler)),
+  }
+}
+
+// Bounded record of what the server actually said around a craft, so a failure can be diagnosed
+// from the receipt instead of a second run.
+function tracePackets (bot, cap = 64) {
+  const client = bot && bot._client
+  if (!client || typeof client.on !== 'function') return { entries: [], off: () => {} }
+  const entries = []
+  const names = ['set_slot', 'window_items', 'set_player_inventory', 'set_cursor_item']
+  const started = Date.now()
+  const handlers = []
+  for (const name of names) {
+    const handler = packet => {
+      if (entries.length >= cap) return
+      const item = packet && (packet.item || packet.contents)
+      let summary = '-'
+      if (item && typeof item === 'object') {
+        const id = item.itemId !== undefined ? item.itemId : item.type
+        summary = id + 'x' + (item.count === undefined ? '?' : item.count)
+      } else if (Array.isArray(packet && packet.items)) {
+        summary = packet.items.length + ' items'
+      }
+      entries.push({
+        ms: Date.now() - started,
+        name,
+        windowId: packet && packet.windowId !== undefined ? packet.windowId : null,
+        slot: packet && (packet.slot !== undefined ? packet.slot : packet.slotId),
+        item: summary,
+      })
+    }
+    client.on(name, handler)
+    handlers.push([name, handler])
+  }
+  return {
+    entries,
+    off: () => handlers.forEach(([name, handler]) => client.removeListener(name, handler)),
+  }
+}
+
 function notchEntry (item) {
   // Raw protocol items carry itemId; already-parsed prismarine items carry type. Accept both, or a
   // resync silently looks empty and the receipt never matches anything.
@@ -476,6 +556,8 @@ define('craft', {
     // Until the output actually lands in a slot, no packet may confirm anything: an item on the
     // cursor is not delivered. This flag holds the gate closed until the put-away attempt is done.
     let deliveryAttempted = false
+    const cursorTrack = live ? trackServerCursor(bot) : null
+    const trace = live ? tracePackets(bot) : null
     // Bounded wait; the env override exists so tests do not spend five seconds proving a timeout.
     const receiptMs = Number(process.env.CRAFT_RECEIPT_MS) > 0 ? Number(process.env.CRAFT_RECEIPT_MS) : 5000
     const updatePromise = live
@@ -518,9 +600,16 @@ define('craft', {
     const gained = (bag(bot)[args.item] || 0) - (before[args.item] || 0)
     const afterCounts = serverShadow ? countByType(serverShadow) : null
     const deltaOk = serverShadow ? deltaMatches(beforeCounts, afterCounts, recipeDelta) : true
-    // An item still on the cursor counts as NOT delivered: unverified, and never retried here.
-    const cursorHeld = !!(bot.inventory && bot.inventory.selectedItem)
+    // Cursor state from the SERVER when it told us; local guess only when it never spoke. A local
+    // guess can only make the gate stricter here (it is never used to claim delivery).
+    const serverCursorSeen = !!(cursorTrack && cursorTrack.seen())
+    const serverCursor = cursorTrack ? cursorTrack.current() : null
+    const cursorHeld = serverCursorSeen
+      ? !!serverCursor
+      : !!(bot.inventory && bot.inventory.selectedItem)
     const confirmed = !live || (update.updates > 0 && deltaOk && !cursorHeld)
+    if (trace) trace.off()
+    if (cursorTrack) cursorTrack.off()
     const delta = idDelta(snapshotBefore.bag, afterIds)
     for (const key of Object.keys(delta)) delta[key].name = itemName(bot, Number(key))
     const ingredients = (recipe.ingredients || []).map(i => ({
@@ -549,9 +638,12 @@ define('craft', {
         cursorAfter: snapshotAfter.cursor,
         cursorSettled: snapshotSettled.cursor,
         cursorHeld,
+        cursorSource: serverCursorSeen ? cursorTrack.source() : 'local_guess',
+        cursorServer: serverCursor,
         cursorPutAway: putAway,
         serverCountsBefore: beforeCounts,
         serverCountsAfter: afterCounts,
+        packetTrace: trace ? trace.entries : [],
       },
     }
   },

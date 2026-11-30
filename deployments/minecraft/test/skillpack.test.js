@@ -180,11 +180,22 @@ function craftFixture({ mode = 'ok' } = {}) {
         client.emit('set_slot', { windowId: 0, slot: 37, item: { itemId: 332, count: 1 } })
         return
       }
+      if (mode === 'cursorheld') {
+        // The client thinks it delivered the item; the server says the cursor still holds it.
+        const item = inventory.selectedItem
+        inventory.selectedItem = null
+        slots[slot] = item
+        client.emit('set_slot', { windowId: 0, slot: 36, item: { itemId: 36, count: 0 } })
+        client.emit('set_slot', { windowId: 0, slot, item: { itemId: 332, count: 1 } })
+        client.emit('set_cursor_item', { contents: { itemId: 332, count: 1 } })
+        return
+      }
       const item = inventory.selectedItem
       inventory.selectedItem = null
       slots[slot] = item
       client.emit('set_slot', { windowId: 0, slot: 36, item: { itemId: 36, count: 0 } })
       client.emit('set_slot', { windowId: 0, slot, item: { itemId: 332, count: 1 } })
+      client.emit('set_cursor_item', { contents: null })
     },
   }
   return { bot, slots, inventory }
@@ -227,4 +238,38 @@ test('craft: a matching server delta cannot confirm an item still on the cursor'
   } finally {
     delete process.env.CRAFT_RECEIPT_MS
   }
+})
+
+// Grady's case: mineflayer's cursor model says delivered, the server's set_cursor_item says the
+// item is still held. The server wins, and the craft must not verify.
+test('craft: the server cursor packet outranks the local cursor model', async () => {
+  process.env.CRAFT_RECEIPT_MS = '200'
+  try {
+    const { bot } = craftFixture({ mode: 'cursorheld' })
+    const out = await invoke(bot, 'craft', { item: 'crafting_table', count: 1 })
+    assert.strictEqual(out.evidence.inventoryUpdate.updates, 1)
+    assert.strictEqual(out.evidence.cursorSource, 'set_cursor_item')
+    assert.deepStrictEqual(out.evidence.cursorServer, { type: 332, count: 1 })
+    assert.strictEqual(out.evidence.cursorHeld, true)
+    assert.strictEqual(out.evidence.verified, false, 'the server still holds it')
+  } finally {
+    delete process.env.CRAFT_RECEIPT_MS
+  }
+})
+
+test('craft: a server cursor packet that clears the cursor allows confirmation', async () => {
+  const { bot } = craftFixture()
+  const out = await invoke(bot, 'craft', { item: 'crafting_table', count: 1 })
+  assert.strictEqual(out.evidence.cursorSource, 'set_cursor_item')
+  assert.strictEqual(out.evidence.cursorServer, null)
+  assert.strictEqual(out.evidence.verified, true)
+})
+
+test('craft: the receipt carries the raw server packet sequence', async () => {
+  const { bot } = craftFixture()
+  const out = await invoke(bot, 'craft', { item: 'crafting_table', count: 1 })
+  const names = out.evidence.packetTrace.map(e => e.name)
+  assert.ok(names.includes('set_slot'), 'trace must record set_slot, saw ' + JSON.stringify(names))
+  assert.ok(names.includes('set_cursor_item'), 'trace must record the cursor packet, saw ' + JSON.stringify(names))
+  assert.ok(names.indexOf('set_cursor_item') > names.indexOf('set_slot'), 'ordered by arrival')
 })
